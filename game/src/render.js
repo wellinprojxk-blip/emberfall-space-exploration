@@ -1,39 +1,132 @@
-// Drawing only: the world's state and the current screen in, pixels out. The 1280x720 playfield
-// is scaled to fit the window and centred, the margin filled with the backdrop colour. Flat
-// rectangles and circles, canvas text for the HUD and the panels. Text that holds a number is
-// rebuilt only when the number changes, so a frame allocates nothing.
-import { FIELD, FONT, LIVES, PALETTE } from './config.js';
-import { KIND_COIN } from './world.js';
+// Drawing only: state and screen in, pixels out. A fixed 1280x800 composition scaled to the
+// window: slim title banner, big HUD, the chart with its twelve worlds and dying star, the
+// contracts board, mission log, sector map and the SCAN and DOCK controls.
+import { GATE, GATE_REQUIRED, MAP, NOVA_SECONDS, SCREEN } from './worlds.js';
+import { clockText, contractProgress, dockTarget, scanTarget } from './game.js';
 
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_PAUSED = 'paused';
-export const SCREEN_OVER = 'over';
+export const LAYOUT = {
+  bannerH: 46,
+  hudTop: 46,
+  hudH: 58,
+  objectiveY: 112,
+  contracts: { x: 12, y: 136, w: 216, h: 300 },
+  log: { x: 1052, y: 136, w: 216, h: 450 },
+  minimap: { x: 12, y: 598, w: 216, h: 168 },
+  scan: { x: 1052, y: 598, w: 216, h: 76 },
+  dock: { x: 1052, y: 682, w: 216, h: 76 },
+  footerH: 26,
+};
 
-/** The panel's width; its height grows with its lines: room for the title, the lines and the prompt. */
-const PANEL = { width: 600, top: 134, line: 34, bottom: 70 };
-const LIFE_SIZE = 20;
-const LIFE_GAP = 8;
+const C = {
+  bg: '#08071a',
+  deep: '#0b0a22',
+  panel: 'rgba(17,14,40,0.94)',
+  panelSolid: '#110e28',
+  edge: 'rgba(104,92,168,0.4)',
+  edgeBright: 'rgba(79,214,194,0.65)',
+  teal: '#4fd6c2',
+  tealDim: '#2b8d84',
+  ember: '#ff7a3c',
+  emberHot: '#ffb35c',
+  red: '#ff5b4a',
+  gold: '#ffc857',
+  cream: '#f6e7d2',
+  muted: '#9f95bd',
+  dim: '#6d6488',
+  cyan: '#8fe6f0',
+  green: '#7ee0a0',
+};
 
-function cachedLabel(prefix) {
-  let value = -1;
-  let text = '';
-  return function label(next) {
-    if (next !== value) {
-      value = next;
-      text = prefix + next;
-    }
-    return text;
-  };
+const TYPE_LABEL = {
+  lava: 'LAVA',
+  gas: 'GAS GIANT',
+  ocean: 'OCEAN',
+  ringed: 'RINGED',
+  desert: 'DESERT',
+  ice: 'ICE',
+  station: 'STATION',
+  barren: 'BARREN',
+  crystal: 'CRYSTAL',
+  iron: 'IRON',
+};
+
+const TONE_COLOR = {
+  info: C.muted,
+  scan: C.teal,
+  relic: C.gold,
+  crew: C.cyan,
+  hazard: C.red,
+  fuel: C.green,
+  contract: C.gold,
+};
+
+const FONT = '"Segoe UI", system-ui, -apple-system, sans-serif';
+const MONO = '"Consolas", "SF Mono", monospace';
+
+function hash(index, salt) {
+  const value = Math.sin(index * 127.1 + salt * 311.7) * 43758.5453;
+  return value - Math.floor(value);
 }
+
+function rounded(context, x, y, w, h, r) {
+  const radius = Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2);
+  context.beginPath();
+  context.moveTo(x + radius, y);
+  context.lineTo(x + w - radius, y);
+  context.quadraticCurveTo(x + w, y, x + w, y + radius);
+  context.lineTo(x + w, y + h - radius);
+  context.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  context.lineTo(x + radius, y + h);
+  context.quadraticCurveTo(x, y + h, x, y + h - radius);
+  context.lineTo(x, y + radius);
+  context.quadraticCurveTo(x, y, x + radius, y);
+  context.closePath();
+}
+
+function wrap(context, text, maxWidth) {
+  const words = String(text).split(' ');
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    const next = line === '' ? word : `${line} ${word}`;
+    if (context.measureText(next).width > maxWidth && line !== '') {
+      lines.push(line);
+      line = word;
+    } else {
+      line = next;
+    }
+  }
+  if (line !== '') lines.push(line);
+  return lines;
+}
+
+/** Deterministic background stars and nebula hints, computed once. */
+const STARS = (() => {
+  const list = [];
+  for (let i = 0; i < 190; i += 1) {
+    list.push({
+      x: hash(i, 1) * SCREEN.width,
+      y: hash(i, 2) * SCREEN.height,
+      r: 0.4 + hash(i, 3) * 1.4,
+      a: 0.18 + hash(i, 4) * 0.6,
+      phase: hash(i, 5) * 6.28,
+      speed: 0.4 + hash(i, 6) * 1.3,
+    });
+  }
+  return list;
+})();
+
+const NEBULAE = [
+  { x: 330, y: 190, r: 280, color: 'rgba(76, 42, 128, 0.20)' },
+  { x: 960, y: 300, r: 320, color: 'rgba(24, 82, 112, 0.18)' },
+  { x: 760, y: 720, r: 300, color: 'rgba(120, 48, 74, 0.14)' },
+  { x: 420, y: 660, r: 250, color: 'rgba(40, 58, 130, 0.16)' },
+];
 
 export function createRenderer(canvas) {
   const context = canvas.getContext('2d');
   const view = { scale: 1, x: 0, y: 0 };
-  const scoreLabel = cachedLabel('Score ');
-  const levelLabel = cachedLabel('Level ');
-  const finalLabel = cachedLabel('Score ');
-  const bestLabel = cachedLabel('Best ');
+  const fontCache = new Map();
 
   function resize() {
     const ratio = window.devicePixelRatio || 1;
@@ -41,101 +134,1189 @@ export function createRenderer(canvas) {
     const height = Math.round(window.innerHeight * ratio);
     canvas.width = width;
     canvas.height = height;
-    view.scale = Math.min(width / FIELD.width, height / FIELD.height);
-    view.x = (width - FIELD.width * view.scale) / 2;
-    view.y = (height - FIELD.height * view.scale) / 2;
+    view.scale = Math.min(width / SCREEN.width, height / SCREEN.height);
+    view.x = (width - SCREEN.width * view.scale) / 2;
+    view.y = (height - SCREEN.height * view.scale) / 2;
   }
 
-  const fonts = new Map();
-  function text(value, x, y, size, color, align) {
-    if (!fonts.has(size)) fonts.set(size, `${size}px ${FONT}`);
-    context.font = fonts.get(size);
+  function font(size, weight = 400, mono = false) {
+    const key = `${weight}:${size}:${mono ? 1 : 0}`;
+    if (!fontCache.has(key)) fontCache.set(key, `${weight} ${size}px ${mono ? MONO : FONT}`);
+    return fontCache.get(key);
+  }
+
+  function text(value, x, y, size, color, align = 'left', weight = 400, baseline = 'middle', mono = false) {
+    context.font = font(size, weight, mono);
     context.fillStyle = color;
     context.textAlign = align;
+    context.textBaseline = baseline;
     context.fillText(value, x, y);
   }
 
-  function drawField(state) {
-    context.fillStyle = PALETTE.sky;
-    context.fillRect(0, 0, FIELD.width, FIELD.height);
-    context.fillStyle = PALETTE.ground;
-    context.fillRect(0, FIELD.groundY, FIELD.width, FIELD.height - FIELD.groundY);
+  function labelPlate(x, y, w, h, radius = 5, fill = 'rgba(8,7,24,0.72)', stroke = null) {
+    rounded(context, x, y, w, h, radius);
+    context.fillStyle = fill;
+    context.fill();
+    if (stroke !== null) {
+      context.strokeStyle = stroke;
+      context.lineWidth = 1;
+      context.stroke();
+    }
+  }
 
-    const items = state.items;
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
-      if (!item.active) continue;
-      if (item.kind === KIND_COIN) {
-        context.fillStyle = PALETTE.coin;
+  function panelHeader(box, title, accent = C.teal) {
+    text(title, box.x + 12, box.y + 17, 10.5, accent, 'left', 700);
+    context.strokeStyle = 'rgba(104,92,168,0.35)';
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(box.x + 10, box.y + 29);
+    context.lineTo(box.x + box.w - 10, box.y + 29);
+    context.stroke();
+  }
+
+  function panelBox(box) {
+    rounded(context, box.x, box.y, box.w, box.h, 8);
+    context.fillStyle = C.panel;
+    context.fill();
+    context.strokeStyle = C.edge;
+    context.lineWidth = 1;
+    context.stroke();
+  }
+
+  // ---------------------------------------------------------------- background
+
+  function drawBackground(time) {
+    context.fillStyle = C.bg;
+    context.fillRect(0, 0, SCREEN.width, SCREEN.height);
+    for (const nebula of NEBULAE) {
+      const gradient = context.createRadialGradient(nebula.x, nebula.y, 0, nebula.x, nebula.y, nebula.r);
+      gradient.addColorStop(0, nebula.color);
+      gradient.addColorStop(1, 'rgba(0,0,0,0)');
+      context.fillStyle = gradient;
+      context.fillRect(nebula.x - nebula.r, nebula.y - nebula.r, nebula.r * 2, nebula.r * 2);
+    }
+    for (const star of STARS) {
+      const twinkle = 0.65 + 0.35 * Math.sin(time * star.speed + star.phase);
+      context.globalAlpha = star.a * twinkle;
+      context.fillStyle = '#dfe8ff';
+      context.beginPath();
+      context.arc(star.x, star.y, star.r, 0, Math.PI * 2);
+      context.fill();
+    }
+    context.globalAlpha = 1;
+  }
+
+  // ---------------------------------------------------------------- the dying star
+
+  function starPressure(state) {
+    return 1 - state.timeLeft / NOVA_SECONDS;
+  }
+
+  function drawStar(state, time) {
+    const pressure = starPressure(state);
+    const flare = state.flare;
+    const warning = flare.flashUntil > state.time;
+    const pulse = 1 + 0.035 * Math.sin(time * (2.1 + pressure * 3)) + (warning ? 0.09 * Math.abs(Math.sin(time * 10)) : 0);
+    const radius = MAP.starR * pulse;
+    const x = MAP.starX;
+    const y = MAP.starY;
+
+    // Wide corona.
+    const corona = context.createRadialGradient(x, y, radius * 0.4, x, y, radius * 3.2);
+    const heat = 0.16 + pressure * 0.16 + (warning ? 0.1 : 0);
+    corona.addColorStop(0, `rgba(255, 140, 60, ${heat})`);
+    corona.addColorStop(0.42, `rgba(255, 80, 40, ${heat * 0.45})`);
+    corona.addColorStop(1, 'rgba(255, 60, 30, 0)');
+    context.fillStyle = corona;
+    context.fillRect(x - radius * 3.2, y - radius * 3.2, radius * 6.4, radius * 6.4);
+
+    // Slow corona spokes that lengthen as the star dies.
+    context.save();
+    context.translate(x, y);
+    for (let i = 0; i < 9; i += 1) {
+      const angle = (i / 9) * Math.PI * 2 + time * 0.05;
+      const length = radius * (1.5 + pressure * 0.9 + 0.15 * Math.sin(time * 1.4 + i));
+      context.strokeStyle = `rgba(255, ${110 + Math.round(60 * (1 - pressure))}, 60, ${0.05 + pressure * 0.06})`;
+      context.lineWidth = 2.4;
+      context.beginPath();
+      context.moveTo(Math.cos(angle) * radius * 0.9, Math.sin(angle) * radius * 0.9);
+      context.lineTo(Math.cos(angle) * length, Math.sin(angle) * length);
+      context.stroke();
+    }
+    context.restore();
+
+    const hot = pressure > 0.72 || state.timeLeft < 60;
+    const core = context.createRadialGradient(x - radius * 0.25, y - radius * 0.25, radius * 0.05, x, y, radius);
+    core.addColorStop(0, '#fff8e8');
+    core.addColorStop(0.3, hot ? '#ffd08a' : '#ffe0a8');
+    core.addColorStop(0.68, hot ? '#ff6a3a' : '#ff9a4c');
+    core.addColorStop(1, hot ? '#a01f1c' : '#b8391f');
+    context.fillStyle = core;
+    context.beginPath();
+    context.arc(x, y, radius, 0, Math.PI * 2);
+    context.fill();
+
+    // Granulation and darkening spots.
+    for (let i = 0; i < 14; i += 1) {
+      const angle = hash(i, 21) * Math.PI * 2 + time * 0.04;
+      const distance = hash(i, 22) * radius * 0.72;
+      const spot = radius * (0.06 + hash(i, 23) * 0.11);
+      context.fillStyle = `rgba(${hot ? '150, 32, 22' : '190, 74, 30'}, ${0.16 + hash(i, 24) * 0.16})`;
+      context.beginPath();
+      context.arc(x + Math.cos(angle) * distance, y + Math.sin(angle) * distance, spot, 0, Math.PI * 2);
+      context.fill();
+    }
+
+    context.strokeStyle = hot ? 'rgba(255, 90, 60, 0.8)' : 'rgba(255, 150, 80, 0.55)';
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.arc(x, y, radius + 2, 0, Math.PI * 2);
+    context.stroke();
+
+    labelPlate(x - 74, y + radius + 10, 148, 20, 5);
+    text('EMBER-9 · DYING STAR', x, y + radius + 21, 9, hot ? C.red : C.emberHot, 'center', 700);
+  }
+
+  function drawFlare(state, time) {
+    const flare = state.flare;
+    if (!flare.active) return;
+    const age = state.time - (flare.activeUntil - 2.6);
+    const progress = Math.max(0, Math.min(1, age / 2.6));
+    const radius = 80 + progress * 620;
+    context.save();
+    context.globalAlpha = (1 - progress) * 0.9;
+    context.strokeStyle = '#ff8a4c';
+    context.lineWidth = 7 * (1 - progress) + 1;
+    context.beginPath();
+    context.arc(MAP.starX, MAP.starY, radius, 0, Math.PI * 2);
+    context.stroke();
+    context.strokeStyle = 'rgba(255, 60, 40, 0.7)';
+    context.lineWidth = 2;
+    context.beginPath();
+    context.arc(MAP.starX, MAP.starY, radius - 18, 0, Math.PI * 2);
+    context.stroke();
+    context.restore();
+
+    const tint = context.createRadialGradient(MAP.starX, MAP.starY, 100, MAP.starX, MAP.starY, 760);
+    tint.addColorStop(0, 'rgba(255, 90, 40, 0)');
+    tint.addColorStop(0.65, `rgba(255, 70, 30, ${0.10 * (1 - progress)})`);
+    tint.addColorStop(1, `rgba(255, 50, 20, ${0.22 * (1 - progress)})`);
+    context.fillStyle = tint;
+    context.fillRect(0, 0, SCREEN.width, SCREEN.height);
+
+    if (Math.sin(time * 14) > 0) {
+      text('SOLAR FLARE', MAP.starX, MAP.starY - MAP.starR - 30, 12, C.red, 'center', 800);
+    }
+  }
+
+  // ---------------------------------------------------------------- the gate
+
+  function drawGate(state, time) {
+    const open = state.charted >= GATE_REQUIRED;
+    const x = GATE.x;
+    const y = GATE.y;
+    const glow = context.createRadialGradient(x, y, 2, x, y, 62);
+    glow.addColorStop(0, open ? 'rgba(79,214,194,0.34)' : 'rgba(150,140,190,0.18)');
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    context.fillStyle = glow;
+    context.fillRect(x - 62, y - 62, 124, 124);
+
+    context.save();
+    context.translate(x, y);
+    for (let i = 0; i < 3; i += 1) {
+      context.rotate(time * (0.25 + i * 0.12) * (i % 2 === 0 ? 1 : -1));
+      context.strokeStyle = open ? `rgba(79,214,194,${0.8 - i * 0.18})` : `rgba(160,150,200,${0.5 - i * 0.12})`;
+      context.lineWidth = 2.4 - i * 0.4;
+      context.beginPath();
+      context.arc(0, 0, GATE.r - i * 5, 0.2, 2.5);
+      context.stroke();
+    }
+    context.restore();
+
+    context.strokeStyle = open ? C.teal : '#8f86ab';
+    context.lineWidth = 2;
+    context.beginPath();
+    context.arc(x, y, GATE.r, 0, Math.PI * 2);
+    context.stroke();
+    context.fillStyle = open ? 'rgba(79,214,194,0.16)' : 'rgba(120,112,160,0.12)';
+    context.beginPath();
+    context.arc(x, y, GATE.r - 4, 0, Math.PI * 2);
+    context.fill();
+
+    for (let i = 0; i < 5; i += 1) {
+      const angle = time * 0.8 + (i / 5) * Math.PI * 2;
+      context.fillStyle = open ? C.teal : '#b5acd0';
+      context.globalAlpha = 0.5 + 0.5 * Math.sin(time * 2 + i);
+      context.beginPath();
+      context.arc(x + Math.cos(angle) * (GATE.r + 7), y + Math.sin(angle) * (GATE.r + 7), 2, 0, Math.PI * 2);
+      context.fill();
+    }
+    context.globalAlpha = 1;
+
+    labelPlate(x - 74, y + GATE.r + 10, 148, 31, 5);
+    text('JUMP GATE', x, y + GATE.r + 21, 10.5, open ? C.teal : '#c3bad9', 'center', 800);
+    text(open ? 'OPEN — FLY IN' : `LOCKED · ${state.charted}/${GATE_REQUIRED} CHARTED`, x, y + GATE.r + 33, 8, open ? C.teal : C.muted, 'center', 600);
+  }
+
+  function drawShortcut(state, time) {
+    if (!state.shortcut) return;
+    context.save();
+    // From the star's east shoulder, over Vesper's rings, then down the clear right edge to
+    // the gate: the route passes no world label.
+    const route = () => {
+      context.beginPath();
+      context.moveTo(718, 410);
+      context.bezierCurveTo(830, 386, 952, 402, 1016, 482);
+      context.bezierCurveTo(1028, 556, 1022, 632, GATE.x - 4, GATE.y - 8);
+    };
+    context.strokeStyle = 'rgba(79,214,194,0.14)';
+    context.lineWidth = 16;
+    context.lineCap = 'round';
+    route();
+    context.stroke();
+    context.strokeStyle = 'rgba(255,200,87,0.72)';
+    context.lineWidth = 2.2;
+    context.setLineDash([12, 12]);
+    context.lineDashOffset = -time * 42;
+    route();
+    context.stroke();
+    context.setLineDash([]);
+    context.restore();
+  }
+
+  // ---------------------------------------------------------------- worlds
+
+  function planetGradient(world, radius) {
+    const gradient = context.createRadialGradient(-radius * 0.32, -radius * 0.36, radius * 0.08, 0, 0, radius * 1.05);
+    gradient.addColorStop(0, world.accent);
+    gradient.addColorStop(0.55, world.color);
+    gradient.addColorStop(1, '#171029');
+    return gradient;
+  }
+
+  function drawSurface(world, radius) {
+    context.save();
+    context.beginPath();
+    context.arc(0, 0, radius, 0, Math.PI * 2);
+    context.clip();
+    context.fillStyle = planetGradient(world, radius);
+    context.beginPath();
+    context.arc(0, 0, radius, 0, Math.PI * 2);
+    context.fill();
+
+    const detail = (saltA, saltB) => hash(world.x, saltA) * radius * saltB;
+
+    if (world.type === 'gas') {
+      for (let i = 0; i < 7; i += 1) {
+        const bandY = -radius + ((i + 0.5) / 7) * radius * 2;
+        context.fillStyle = i % 2 === 0 ? `${world.accent}55` : 'rgba(120,58,26,0.24)';
         context.beginPath();
-        context.arc(item.x + item.width / 2, item.y + item.height / 2, item.width / 2, 0, Math.PI * 2);
+        context.ellipse(0, bandY, radius * 1.1, radius * (0.06 + 0.05 * hash(i, 31)), 0, 0, Math.PI * 2);
+        context.fill();
+      }
+      context.fillStyle = 'rgba(170,70,34,0.65)';
+      context.beginPath();
+      context.ellipse(radius * 0.28, radius * 0.2, radius * 0.24, radius * 0.12, -0.3, 0, Math.PI * 2);
+      context.fill();
+    } else if (world.type === 'lava') {
+      context.fillStyle = 'rgba(28,8,12,0.55)';
+      for (let i = 0; i < 7; i += 1) {
+        context.beginPath();
+        context.arc(detail(i, 1.2) - radius * 0.5, detail(i + 20, 1.3) - radius * 0.5, radius * 0.12, 0, Math.PI * 2);
+        context.fill();
+      }
+      context.strokeStyle = world.accent;
+      context.lineWidth = 1.8;
+      for (let i = 0; i < 6; i += 1) {
+        context.beginPath();
+        context.moveTo(detail(i + 40, 1.5) - radius * 0.7, detail(i + 50, 1.5) - radius * 0.7);
+        context.lineTo(detail(i + 60, 1.5) - radius * 0.3, detail(i + 70, 1.5) - radius * 0.3);
+        context.stroke();
+      }
+    } else if (world.type === 'ocean') {
+      context.fillStyle = 'rgba(10,40,80,0.35)';
+      for (let i = 0; i < 4; i += 1) {
+        context.beginPath();
+        context.ellipse(detail(i, 1.1) - radius * 0.5, detail(i + 9, 1.1) - radius * 0.5, radius * 0.32, radius * 0.12, hash(i, 33) * 3, 0, Math.PI * 2);
+        context.fill();
+      }
+      context.fillStyle = 'rgba(230,240,190,0.75)';
+      context.beginPath();
+      context.arc(radius * 0.2, -radius * 0.1, radius * 0.09, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = 'rgba(230,240,190,0.5)';
+      context.beginPath();
+      context.arc(radius * 0.34, radius * 0.08, radius * 0.05, 0, Math.PI * 2);
+      context.fill();
+    } else if (world.type === 'desert') {
+      context.fillStyle = 'rgba(120,68,28,0.32)';
+      for (let i = 0; i < 8; i += 1) {
+        const cx = detail(i, 1.3) - radius * 0.5;
+        const cy = detail(i + 30, 1.3) - radius * 0.5;
+        context.beginPath();
+        context.arc(cx, cy, radius * 0.08, 0, Math.PI * 2);
+        context.fill();
+        context.strokeStyle = 'rgba(255,230,190,0.35)';
+        context.lineWidth = 1;
+        context.beginPath();
+        context.arc(cx, cy, radius * 0.09, Math.PI * 0.9, Math.PI * 1.9);
+        context.stroke();
+      }
+    } else if (world.type === 'ice') {
+      context.strokeStyle = 'rgba(255,255,255,0.65)';
+      context.lineWidth = 1.5;
+      for (let i = 0; i < 6; i += 1) {
+        context.beginPath();
+        context.moveTo(detail(i, 1.6) - radius * 0.8, detail(i + 12, 1.6) - radius * 0.8);
+        context.lineTo(detail(i + 24, 1.2) - radius * 0.4, detail(i + 36, 1.2) - radius * 0.4);
+        context.stroke();
+      }
+      context.fillStyle = 'rgba(90,160,210,0.35)';
+      context.beginPath();
+      context.ellipse(radius * 0.1, radius * 0.25, radius * 0.4, radius * 0.16, 0.4, 0, Math.PI * 2);
+      context.fill();
+    } else if (world.type === 'barren') {
+      for (let i = 0; i < 11; i += 1) {
+        const cx = detail(i, 1.4) - radius * 0.6;
+        const cy = detail(i + 17, 1.4) - radius * 0.6;
+        context.fillStyle = 'rgba(30,28,42,0.4)';
+        context.beginPath();
+        context.arc(cx, cy, radius * (0.05 + hash(i, 41) * 0.09), 0, Math.PI * 2);
+        context.fill();
+        context.strokeStyle = 'rgba(210,208,225,0.22)';
+        context.lineWidth = 1;
+        context.beginPath();
+        context.arc(cx, cy, radius * 0.1, 0, Math.PI * 2);
+        context.stroke();
+      }
+    } else if (world.type === 'crystal') {
+      for (let i = 0; i < 7; i += 1) {
+        const angle = hash(i, 51) * Math.PI * 2;
+        const cx = Math.cos(angle) * radius * 0.35;
+        const cy = Math.sin(angle) * radius * 0.35;
+        context.fillStyle = `rgba(199,255,244,${0.18 + hash(i, 52) * 0.3})`;
+        context.beginPath();
+        context.moveTo(cx, cy - radius * 0.26);
+        context.lineTo(cx + radius * 0.2, cy + radius * 0.16);
+        context.lineTo(cx - radius * 0.18, cy + radius * 0.2);
+        context.closePath();
+        context.fill();
+      }
+    } else if (world.type === 'iron') {
+      context.strokeStyle = 'rgba(60,30,22,0.5)';
+      context.lineWidth = 2;
+      for (let i = 0; i < 5; i += 1) {
+        context.beginPath();
+        context.ellipse(0, -radius + (i + 0.5) * radius * 0.42, radius, radius * 0.06, 0, 0, Math.PI * 2);
+        context.stroke();
+      }
+      context.fillStyle = 'rgba(255,220,180,0.3)';
+      for (let i = 0; i < 9; i += 1) {
+        context.beginPath();
+        context.arc(detail(i, 1.5) - radius * 0.6, detail(i + 11, 1.5) - radius * 0.6, 1.4, 0, Math.PI * 2);
+        context.fill();
+      }
+    } else if (world.type === 'ringed') {
+      for (let i = 0; i < 5; i += 1) {
+        context.fillStyle = i % 2 === 0 ? 'rgba(255,240,210,0.16)' : 'rgba(80,40,120,0.24)';
+        context.beginPath();
+        context.ellipse(0, -radius * 0.5 + i * radius * 0.22, radius * 1.05, radius * 0.1, 0, 0, Math.PI * 2);
+        context.fill();
+      }
+    } else if (world.type === 'station') {
+      context.fillStyle = 'rgba(16,18,34,0.9)';
+      context.beginPath();
+      context.arc(0, 0, radius * 0.78, 0, Math.PI * 2);
+      context.fill();
+      context.strokeStyle = world.color;
+      context.lineWidth = 3;
+      for (let i = 0; i < 3; i += 1) {
+        const angle = (i / 3) * Math.PI * 2;
+        context.beginPath();
+        context.moveTo(Math.cos(angle) * radius * 0.2, Math.sin(angle) * radius * 0.2);
+        context.lineTo(Math.cos(angle) * radius * 0.8, Math.sin(angle) * radius * 0.8);
+        context.stroke();
+      }
+      context.fillStyle = '#f4e9d8';
+      context.beginPath();
+      context.arc(0, 0, radius * 0.2, 0, Math.PI * 2);
+      context.fill();
+    }
+
+    // Terminator shadow: light from the upper left, dark on the lower right.
+    const shade = context.createLinearGradient(-radius, -radius, radius, radius);
+    shade.addColorStop(0, 'rgba(255,255,255,0.06)');
+    shade.addColorStop(0.55, 'rgba(0,0,0,0)');
+    shade.addColorStop(1, 'rgba(4,3,14,0.62)');
+    context.fillStyle = shade;
+    context.fillRect(-radius, -radius, radius * 2, radius * 2);
+    context.restore();
+  }
+
+  function drawRings(world, radius, front, time) {
+    if (world.type !== 'ringed') return;
+    context.save();
+    context.translate(world.x, world.y);
+    context.rotate(-0.32);
+    if (front) {
+      context.beginPath();
+      context.rect(-radius * 2.2, 0, radius * 4.4, radius * 1.2);
+      context.clip();
+    } else {
+      context.beginPath();
+      context.rect(-radius * 2.2, -radius * 1.2, radius * 4.4, radius * 1.2);
+      context.clip();
+    }
+    for (let i = 0; i < 4; i += 1) {
+      context.strokeStyle = i % 2 === 0 ? 'rgba(230,201,255,0.5)' : 'rgba(170,130,210,0.32)';
+      context.lineWidth = 2.4 - i * 0.3;
+      context.beginPath();
+      context.ellipse(0, 0, radius * (1.55 + i * 0.18), radius * (0.44 + i * 0.05), 0, 0, Math.PI * 2);
+      context.stroke();
+    }
+    context.restore();
+  }
+
+  function drawScanRing(world, time) {
+    const r = world.radius + 12;
+    const scanning = world.scan > 0 && world.scan < 1;
+    if (world.charted) {
+      context.strokeStyle = 'rgba(79,214,194,0.28)';
+      context.lineWidth = 1;
+      context.beginPath();
+      context.arc(world.x, world.y, r, 0, Math.PI * 2);
+      context.stroke();
+      return;
+    }
+    context.save();
+    context.strokeStyle = scanning ? 'rgba(79,214,194,0.85)' : 'rgba(159,149,189,0.5)';
+    context.lineWidth = scanning ? 2 : 1.3;
+    context.setLineDash(scanning ? [] : [4, 6]);
+    context.lineDashOffset = -time * 14;
+    context.beginPath();
+    context.arc(world.x, world.y, r, 0, Math.PI * 2);
+    context.stroke();
+    context.setLineDash([]);
+    if (world.scan > 0) {
+      context.strokeStyle = C.teal;
+      context.lineWidth = 3;
+      context.beginPath();
+      context.arc(world.x, world.y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * world.scan);
+      context.stroke();
+      const angle = -Math.PI / 2 + Math.PI * 2 * world.scan;
+      context.fillStyle = '#d8fff8';
+      context.beginPath();
+      context.arc(world.x + Math.cos(angle) * r, world.y + Math.sin(angle) * r, 3, 0, Math.PI * 2);
+      context.fill();
+      const sweep = time * 5;
+      context.strokeStyle = 'rgba(79,214,194,0.28)';
+      context.lineWidth = 1;
+      context.beginPath();
+      context.moveTo(world.x, world.y);
+      context.lineTo(world.x + Math.cos(sweep) * r, world.y + Math.sin(sweep) * r);
+      context.stroke();
+    }
+    context.restore();
+  }
+
+  function drawWorld(world, time, state) {
+    drawRings(world, world.radius, false, time);
+    drawScanRing(world, time);
+    context.save();
+    context.translate(world.x, world.y);
+    if (world.charted) {
+      const glowColor = world.relic && !world.relicTaken ? 'rgba(255,200,87,0.16)' : 'rgba(79,214,194,0.10)';
+      const halo = context.createRadialGradient(0, 0, world.radius * 0.7, 0, 0, world.radius * 2.1);
+      halo.addColorStop(0, glowColor);
+      halo.addColorStop(1, 'rgba(0,0,0,0)');
+      context.fillStyle = halo;
+      context.fillRect(-world.radius * 2.2, -world.radius * 2.2, world.radius * 4.4, world.radius * 4.4);
+    }
+    drawSurface(world, world.radius);
+    context.restore();
+    drawRings(world, world.radius, true, time);
+
+    // Badges: a teal check when charted, a gold diamond for a known relic, a cyan dot for a crew.
+    if (world.charted) {
+      const bx = world.x + world.radius * 0.72;
+      const by = world.y - world.radius * 0.78;
+      context.fillStyle = C.teal;
+      context.beginPath();
+      context.arc(bx, by, 8, 0, Math.PI * 2);
+      context.fill();
+      context.strokeStyle = '#062a27';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.moveTo(bx - 3.5, by);
+      context.lineTo(bx - 1, by + 3);
+      context.lineTo(bx + 4, by - 3.5);
+      context.stroke();
+    }
+    if (state.card !== null && state.card.id === world.id) {
+      const age = state.time - state.card.born;
+      if (age >= 0 && age < 1.6) {
+        const spread = world.radius + 14 + age * 46;
+        context.strokeStyle = `rgba(79,214,194,${0.75 * (1 - age / 1.6)})`;
+        context.lineWidth = 2.4 * (1 - age / 1.6) + 0.4;
+        context.beginPath();
+        context.arc(world.x, world.y, spread, 0, Math.PI * 2);
+        context.stroke();
+      }
+    }
+    if (world.revealed && !world.relicTaken) {
+      const bx = world.x - world.radius * 0.8;
+      const by = world.y - world.radius * 0.8;
+      const pulse = 0.7 + 0.3 * Math.sin(time * 4 + world.x);
+      context.fillStyle = C.gold;
+      context.globalAlpha = pulse;
+      context.beginPath();
+      context.moveTo(bx, by - 6);
+      context.lineTo(bx + 6, by);
+      context.lineTo(bx, by + 6);
+      context.lineTo(bx - 6, by);
+      context.closePath();
+      context.fill();
+      context.globalAlpha = 1;
+    }
+    if (world.crew && !world.crewRescued) {
+      const bx = world.x + world.radius * 0.95;
+      const by = world.y + world.radius * 0.35;
+      context.fillStyle = C.cyan;
+      context.globalAlpha = 0.65 + 0.35 * Math.sin(time * 4);
+      context.beginPath();
+      context.arc(bx, by, 5.5, 0, Math.PI * 2);
+      context.fill();
+      context.globalAlpha = 1;
+      text('!', bx, by + 0.5, 8, '#06303a', 'center', 800);
+    }
+
+    // Name and status on a dark plate, so they read over stars and rings.
+    const status = world.charted
+      ? `CHARTED · ${TYPE_LABEL[world.type]}`
+      : 'Unscanned world';
+    context.font = font(12.5, 700);
+    const nameWidth = context.measureText(world.name).width;
+    context.font = font(8.6, 600);
+    const statusWidth = context.measureText(status).width;
+    const plateWidth = Math.max(nameWidth, statusWidth) + 16;
+    const plateY = world.y + world.radius + 7;
+    labelPlate(world.x - plateWidth / 2, plateY, plateWidth, 30, 5);
+    text(world.name, world.x, plateY + 10.5, 12.5, C.cream, 'center', 700);
+    text(status, world.x, plateY + 22, 8.6, world.charted ? C.teal : C.muted, 'center', 600);
+
+    if (world.scan > 0 && world.scan < 1) {
+      const percent = Math.round(world.scan * 100);
+      labelPlate(world.x - 44, plateY + 33, 88, 16, 4, 'rgba(6,20,24,0.85)', 'rgba(79,214,194,0.5)');
+      text(`SCANNING ${percent}%`, world.x, plateY + 41, 8.2, C.teal, 'center', 700);
+    }
+  }
+
+  function drawCard(state, time) {
+    if (state.card === null) return;
+    if (state.time > state.card.until) return;
+    const world = state.worlds.find((w) => w.id === state.card.id);
+    if (world === undefined) return;
+    const width = 252;
+    const x = MAP.left + 18;
+    const y = MAP.top + 14;
+
+    context.font = font(10.4);
+    const flavor = wrap(context, world.flavor, width - 24);
+    const height = 58 + flavor.length * 14;
+
+    context.save();
+    context.shadowColor = 'rgba(0,0,0,0.55)';
+    context.shadowBlur = 18;
+    rounded(context, x, y, width, height, 7);
+    context.fillStyle = 'rgba(13, 22, 32, 0.96)';
+    context.fill();
+    context.restore();
+    rounded(context, x, y, width, height, 7);
+    context.strokeStyle = C.edgeBright;
+    context.lineWidth = 1.3;
+    context.stroke();
+
+    context.fillStyle = C.teal;
+    context.fillRect(x, y + 8, 3, 16);
+    text('WORLD CHARTED', x + 12, y + 15, 8.6, C.teal, 'left', 800);
+    text(world.name, x + 12, y + 33, 16, C.cream, 'left', 700);
+    text(TYPE_LABEL[world.type], x + width - 12, y + 33, 9, C.gold, 'right', 700);
+    context.strokeStyle = 'rgba(79,214,194,0.25)';
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(x + 12, y + 43);
+    context.lineTo(x + width - 12, y + 43);
+    context.stroke();
+    flavor.forEach((line, index) => text(line, x + 12, y + 55 + index * 14, 10.4, C.cream, 'left', 400));
+    const footY = y + height - 10;
+    text('+1 DATA · MISSION LOG UPDATED', x + 12, footY, 8.2, C.muted, 'left', 600);
+  }
+
+  // ---------------------------------------------------------------- ship and rocks
+
+  function drawTrail(state, time) {
+    const ship = state.ship;
+    if (!ship.thrusting || state.trail.length < 2) return;
+    context.save();
+    context.lineCap = 'round';
+    for (let i = 1; i < state.trail.length; i += 1) {
+      const a = state.trail[i - 1];
+      const b = state.trail[i];
+      const fade = 1 - i / state.trail.length;
+      context.strokeStyle = `rgba(${ship.boosting ? '120, 220, 255' : '255, 150, 70'}, ${fade * 0.4})`;
+      context.lineWidth = fade * (ship.boosting ? 6 : 4);
+      context.beginPath();
+      context.moveTo(a.x, a.y);
+      context.lineTo(b.x, b.y);
+      context.stroke();
+    }
+    context.restore();
+  }
+
+  function drawShip(state, time) {
+    const ship = state.ship;
+    context.save();
+    context.translate(ship.x, ship.y);
+    context.rotate(ship.angle);
+    context.scale(1.18, 1.18);
+
+    if (ship.thrusting) {
+      const flicker = 0.75 + 0.25 * Math.sin(time * 40);
+      const length = (ship.boosting ? 30 : 19) * flicker;
+      const flame = context.createLinearGradient(-8, 0, -8 - length, 0);
+      flame.addColorStop(0, '#fff4d0');
+      flame.addColorStop(0.4, ship.boosting ? '#8fe6f0' : '#ffb35c');
+      flame.addColorStop(1, 'rgba(255, 90, 40, 0)');
+      context.fillStyle = flame;
+      context.beginPath();
+      context.moveTo(-8, -4);
+      context.lineTo(-8, 4);
+      context.lineTo(-8 - length, 0);
+      context.closePath();
+      context.fill();
+    }
+
+    context.shadowColor = ship.boosting ? 'rgba(143,230,240,0.8)' : 'rgba(255,150,80,0.5)';
+    context.shadowBlur = 12;
+    const body = context.createLinearGradient(-10, -8, 13, 8);
+    body.addColorStop(0, '#f6e7d2');
+    body.addColorStop(0.55, '#cbb9e6');
+    body.addColorStop(1, '#7fe7d7');
+    context.fillStyle = body;
+    context.beginPath();
+    context.moveTo(15, 0);
+    context.lineTo(-8, -8);
+    context.lineTo(-4, 0);
+    context.lineTo(-8, 8);
+    context.closePath();
+    context.fill();
+    context.shadowBlur = 0;
+
+    context.fillStyle = '#2a2347';
+    context.beginPath();
+    context.moveTo(3, 0);
+    context.lineTo(-1, -2.6);
+    context.lineTo(-1, 2.6);
+    context.closePath();
+    context.fill();
+    context.fillStyle = C.teal;
+    context.beginPath();
+    context.arc(4, 0, 1.7, 0, Math.PI * 2);
+    context.fill();
+    context.restore();
+
+    if (state.invulnerable > 0) {
+      context.strokeStyle = `rgba(255,90,74,${0.25 + 0.35 * Math.sin(time * 18)})`;
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.arc(ship.x, ship.y, 19, 0, Math.PI * 2);
+      context.stroke();
+    }
+    if (state.fuel <= 0) {
+      text('NO FUEL — DRIFTING', ship.x, ship.y - 26, 9, C.red, 'center', 800);
+    }
+  }
+
+  function drawAsteroid(rock) {
+    context.save();
+    context.translate(rock.x, rock.y);
+    context.rotate(rock.angle);
+    context.beginPath();
+    for (let i = 0; i < rock.sides; i += 1) {
+      const angle = (i / rock.sides) * Math.PI * 2;
+      const r = rock.r * (0.78 + 0.35 * hash(i + rock.r, rock.x));
+      if (i === 0) context.moveTo(Math.cos(angle) * r, Math.sin(angle) * r);
+      else context.lineTo(Math.cos(angle) * r, Math.sin(angle) * r);
+    }
+    context.closePath();
+    context.fillStyle = '#4a4558';
+    context.fill();
+    context.strokeStyle = '#7b748c';
+    context.lineWidth = 1;
+    context.stroke();
+    context.fillStyle = 'rgba(190,185,205,0.28)';
+    context.beginPath();
+    context.arc(-rock.r * 0.25, -rock.r * 0.3, rock.r * 0.32, 0, Math.PI * 2);
+    context.fill();
+    context.restore();
+  }
+
+  // ---------------------------------------------------------------- HUD
+
+  function bar(x, y, w, h, value, color, dim) {
+    rounded(context, x, y, w, h, h / 2);
+    context.fillStyle = 'rgba(255,255,255,0.08)';
+    context.fill();
+    if (value > 0) {
+      rounded(context, x, y, Math.max(h, w * (value / 100)), h, h / 2);
+      const gradient = context.createLinearGradient(x, y, x + w, y);
+      gradient.addColorStop(0, color);
+      gradient.addColorStop(1, dim);
+      context.fillStyle = gradient;
+      context.fill();
+    }
+  }
+
+  function drawBanner(state) {
+    context.fillStyle = 'rgba(12, 10, 32, 0.97)';
+    context.fillRect(0, 0, SCREEN.width, LAYOUT.bannerH);
+    context.strokeStyle = 'rgba(255, 122, 60, 0.4)';
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(0, LAYOUT.bannerH - 0.5);
+    context.lineTo(SCREEN.width, LAYOUT.bannerH - 0.5);
+    context.stroke();
+
+    text('EMBERFALL', 18, 23, 24, C.emberHot, 'left', 800);
+    text('Chart the Dying Reach Before the Star Goes Nova', 168, 24, 11.5, C.muted, 'left', 500);
+    text('SURVEY SHIP KESTREL', 1258, 18, 10, C.teal, 'right', 700);
+    text('SECTOR EMBER-9 · DEEP REACH', 1258, 33, 8.5, C.dim, 'right', 600);
+  }
+
+  function drawHud(state, time) {
+    context.fillStyle = 'rgba(16, 13, 40, 0.97)';
+    context.fillRect(0, LAYOUT.hudTop, SCREEN.width, LAYOUT.hudH);
+    context.strokeStyle = 'rgba(104,92,168,0.28)';
+    context.beginPath();
+    context.moveTo(0, LAYOUT.hudTop + LAYOUT.hudH - 0.5);
+    context.lineTo(SCREEN.width, LAYOUT.hudTop + LAYOUT.hudH - 0.5);
+    context.stroke();
+
+    const lowFuel = state.fuel <= 25;
+    const lowHull = state.hull <= 30;
+    text('FUEL', 18, 62, 9, lowFuel ? C.red : C.muted, 'left', 700);
+    text(String(Math.ceil(state.fuel)), 158, 61, 13, lowFuel ? C.red : C.green, 'right', 800);
+    bar(18, 70, 140, 9, state.fuel, lowFuel ? '#ff5b4a' : '#4fd6c2', lowFuel ? '#a01f1c' : '#1f7a6e');
+
+    text('HULL', 180, 62, 9, lowHull ? C.red : C.muted, 'left', 700);
+    text(String(Math.ceil(state.hull)), 320, 61, 13, lowHull ? C.red : C.emberHot, 'right', 800);
+    bar(180, 70, 140, 9, state.hull, lowHull ? '#ff5b4a' : '#ff8a4c', lowHull ? '#a01f1c' : '#a83a1c');
+
+    const stats = [
+      { x: 344, label: 'DATA', value: String(state.data), color: C.teal },
+      { x: 412, label: 'RELICS', value: `${state.relics}/5`, color: C.gold },
+      { x: 496, label: 'CREW', value: `${state.crews}/3`, color: C.cyan },
+      { x: 574, label: 'CREDITS', value: String(state.credits), color: C.cream },
+      { x: 664, label: 'CHARTED', value: `${state.charted}/12`, color: C.teal },
+    ];
+    for (const stat of stats) {
+      text(stat.label, stat.x, 62, 8.6, C.dim, 'left', 700);
+      text(stat.value, stat.x, 80, 17, stat.color, 'left', 800);
+    }
+
+    context.strokeStyle = 'rgba(104,92,168,0.3)';
+    context.beginPath();
+    context.moveTo(790, 54);
+    context.lineTo(790, 96);
+    context.stroke();
+    text('MISSION CLOCK', 808, 59, 8.4, C.dim, 'left', 700);
+    text('NOVA', 808, 80, 10, C.red, 'left', 800);
+    const urgent = state.timeLeft <= 60;
+    const pulse = urgent ? 1 + 0.04 * Math.sin(time * 9) : 1;
+    context.save();
+    context.translate(1236, 80);
+    context.scale(pulse, pulse);
+    text(clockText(state.timeLeft), 0, 0, 34, urgent ? C.red : C.cream, 'right', 800, 'middle', true);
+    context.restore();
+    if (urgent) {
+      text('STAR CRITICAL', 1236, 57, 8, C.ember, 'right', 700);
+    } else {
+      text('TIME TO NOVA', 1236, 57, 8, C.dim, 'right', 700);
+    }
+
+    text(
+      'Chart 12 worlds · rescue 3 crews · recover 5 relics · reach the Jump Gate before the nova.',
+      SCREEN.width / 2,
+      LAYOUT.objectiveY,
+      11.5,
+      C.muted,
+      'center',
+      500,
+    );
+  }
+
+  // ---------------------------------------------------------------- panels
+
+  function drawContracts(state, time) {
+    const box = LAYOUT.contracts;
+    panelBox(box);
+    panelHeader(box, 'CONTRACTS');
+    text('CLICK TO TAKE', box.x + box.w - 10, box.y + 17, 7.6, C.dim, 'right', 600);
+    const rowH = 68;
+    state.contracts.forEach((contract, index) => {
+      const y = box.y + 36 + index * (rowH + 4);
+      const active = contract.taken && !contract.done;
+      const done = contract.done;
+      rounded(context, box.x + 8, y, box.w - 16, rowH, 5);
+      context.fillStyle = done ? 'rgba(79,214,194,0.10)' : active ? 'rgba(255,200,87,0.07)' : 'rgba(255,255,255,0.035)';
+      context.fill();
+      if (active || done) {
+        context.strokeStyle = done ? 'rgba(79,214,194,0.5)' : 'rgba(255,200,87,0.35)';
+        context.lineWidth = 1;
+        context.stroke();
+      }
+      text(contract.name, box.x + 16, y + 16, 12.5, done ? C.teal : C.cream, 'left', 700);
+      text(`+${contract.reward}c`, box.x + box.w - 16, y + 16, 11, C.gold, 'right', 700);
+      text(contract.line, box.x + 16, y + 31, 9.4, C.muted, 'left', 500);
+      if (done) {
+        text('COMPLETE', box.x + box.w - 16, y + 31, 8.4, C.teal, 'right', 800);
+      } else if (active) {
+        const progress = Math.min(contract.target, contractProgress(state, contract));
+        text(`IN PROGRESS ${progress}/${contract.target}`, box.x + 16, y + 50, 9, C.gold, 'left', 700);
+        const barW = box.w - 40;
+        rounded(context, box.x + 16, y + 57, barW, 4, 2);
+        context.fillStyle = 'rgba(255,255,255,0.09)';
+        context.fill();
+        rounded(context, box.x + 16, y + 57, Math.max(2, barW * (progress / contract.target)), 4, 2);
+        context.fillStyle = C.gold;
         context.fill();
       } else {
-        context.fillStyle = PALETTE.block;
-        context.fillRect(item.x, item.y, item.width, item.height);
+        text('click to take', box.x + 16, y + 50, 8.6, C.dim, 'left', 500);
+      }
+    });
+    text('Fuel is life. Ice and gas worlds refuel when charted.', box.x + 10, box.y + box.h - 14, 8.4, C.dim, 'left', 500);
+  }
+
+  function drawLog(state) {
+    const box = LAYOUT.log;
+    panelBox(box);
+    panelHeader(box, 'MISSION LOG');
+    text('WHAT WAS FOUND', box.x + box.w - 10, box.y + 17, 7.6, C.dim, 'right', 600);
+    let y = box.y + 38;
+    const bottom = box.y + box.h - 10;
+    context.font = font(10.2);
+    for (const entry of state.log) {
+      const lines = wrap(context, entry.text, box.w - 46);
+      const height = 20 + lines.length * 12.5;
+      if (y + height > bottom) break;
+      context.fillStyle = TONE_COLOR[entry.tone] ?? C.muted;
+      context.fillRect(box.x + 10, y + 2, 2.4, 11);
+      text(clockText(entry.t), box.x + 18, y + 7, 8.4, C.dim, 'left', 600, 'middle', true);
+      lines.forEach((line, i) => {
+        text(line, box.x + 18, y + 21 + i * 12.5, 10.2, i === 0 ? C.cream : C.muted, 'left', i === 0 ? 500 : 400);
+      });
+      y += height + 5;
+    }
+  }
+
+  function drawMinimap(state, time) {
+    const box = LAYOUT.minimap;
+    panelBox(box);
+    panelHeader(box, 'SECTOR MAP');
+    text('THE REACH', box.x + box.w - 10, box.y + 17, 7.6, C.dim, 'right', 600);
+    const inner = { x: box.x + 14, y: box.y + 36, w: box.w - 28, h: box.h - 52 };
+    rounded(context, inner.x, inner.y, inner.w, inner.h, 4);
+    context.fillStyle = 'rgba(6,5,20,0.75)';
+    context.fill();
+    context.strokeStyle = 'rgba(79,214,194,0.16)';
+    context.lineWidth = 1;
+    context.stroke();
+
+    const mapX = (x) => inner.x + ((x - MAP.left) / (MAP.right - MAP.left)) * inner.w;
+    const mapY = (y) => inner.y + ((y - MAP.top) / (MAP.bottom - MAP.top)) * inner.h;
+
+    if (state.shortcut) {
+      context.strokeStyle = 'rgba(255,200,87,0.35)';
+      context.setLineDash([3, 3]);
+      context.beginPath();
+      context.moveTo(mapX(718), mapY(410));
+      context.bezierCurveTo(mapX(830), mapY(386), mapX(952), mapY(402), mapX(1016), mapY(482));
+      context.bezierCurveTo(mapX(1028), mapY(556), mapX(1022), mapY(632), mapX(GATE.x), mapY(GATE.y));
+      context.stroke();
+      context.setLineDash([]);
+    }
+
+    // The star.
+    const starGlow = context.createRadialGradient(mapX(MAP.starX), mapY(MAP.starY), 1, mapX(MAP.starX), mapY(MAP.starY), 10);
+    starGlow.addColorStop(0, 'rgba(255, 170, 90, 0.9)');
+    starGlow.addColorStop(1, 'rgba(255, 90, 40, 0)');
+    context.fillStyle = starGlow;
+    context.fillRect(mapX(MAP.starX) - 10, mapY(MAP.starY) - 10, 20, 20);
+    context.fillStyle = C.ember;
+    context.beginPath();
+    context.arc(mapX(MAP.starX), mapY(MAP.starY), 3, 0, Math.PI * 2);
+    context.fill();
+
+    for (const world of state.worlds) {
+      const x = mapX(world.x);
+      const y = mapY(world.y);
+      context.fillStyle = world.charted ? C.teal : world.revealed ? C.gold : '#5c5478';
+      context.beginPath();
+      context.arc(x, y, world.charted ? 2.4 : 1.8, 0, Math.PI * 2);
+      context.fill();
+      if (world.revealed && !world.relicTaken) {
+        context.strokeStyle = C.gold;
+        context.lineWidth = 1;
+        context.beginPath();
+        context.arc(x, y, 4, 0, Math.PI * 2);
+        context.stroke();
       }
     }
 
-    const player = state.player;
-    // Blink while invulnerable after a hit: hidden on every other tenth of a second.
-    if (player.invulnerable === 0 || Math.floor(player.invulnerable * 10) % 2 === 1) {
-      context.fillStyle = PALETTE.player;
-      context.fillRect(player.x, player.y, player.width, player.height);
+    // Gate marker.
+    const gx = mapX(GATE.x);
+    const gy = mapY(GATE.y);
+    context.strokeStyle = state.charted >= GATE_REQUIRED ? C.teal : '#8f86ab';
+    context.lineWidth = 1.2;
+    context.strokeRect(gx - 2.6, gy - 2.6, 5.2, 5.2);
+
+    // Ship.
+    const sx = mapX(state.ship.x);
+    const sy = mapY(state.ship.y);
+    context.save();
+    context.translate(sx, sy);
+    context.rotate(state.ship.angle);
+    context.fillStyle = C.cream;
+    context.beginPath();
+    context.moveTo(5, 0);
+    context.lineTo(-3.4, -3);
+    context.lineTo(-3.4, 3);
+    context.closePath();
+    context.fill();
+    context.restore();
+    if (Math.sin(time * 5) > 0) {
+      context.strokeStyle = 'rgba(246,231,210,0.35)';
+      context.lineWidth = 1;
+      context.beginPath();
+      context.arc(sx, sy, 5.5, 0, Math.PI * 2);
+      context.stroke();
     }
+
+    text('ORANGE = STAR · TEAL = CHARTED · GOLD = RELIC', box.x + box.w / 2, box.y + box.h - 8, 6.8, C.dim, 'center', 600);
   }
 
-  function drawHud(state) {
-    context.textBaseline = 'top';
-    text(scoreLabel(state.score), 24, 20, 28, PALETTE.text, 'left');
-    text(levelLabel(state.level), FIELD.width / 2, 20, 28, PALETTE.text, 'center');
-    const firstLife = FIELD.width - 24 - LIVES * (LIFE_SIZE + LIFE_GAP) + LIFE_GAP;
-    text('Lives', firstLife - 12, 20, 28, PALETTE.text, 'right');
-    for (let life = 0; life < LIVES; life += 1) {
-      context.fillStyle = life < state.lives ? PALETTE.player : PALETTE.ground;
-      context.fillRect(firstLife + life * (LIFE_SIZE + LIFE_GAP), 24, LIFE_SIZE, LIFE_SIZE);
-    }
+  function drawButtons(state, time) {
+    const scan = LAYOUT.scan;
+    const dock = LAYOUT.dock;
+    const scanHere = scanTarget(state);
+    const scanNear = state.scanning === null ? null : state.worlds.find((w) => w.id === state.scanning.id);
+    const nearestUncharted = state.worlds
+      .filter((w) => !w.charted)
+      .sort((a, b) => Math.hypot(a.x - state.ship.x, a.y - state.ship.y) - Math.hypot(b.x - state.ship.x, b.y - state.ship.y))[0];
+
+    rounded(context, scan.x, scan.y, scan.w, scan.h, 7);
+    context.fillStyle = scanHere === null && scanNear === null ? 'rgba(30,26,52,0.9)' : 'rgba(20,54,54,0.92)';
+    context.fill();
+    context.strokeStyle = scanHere === null && scanNear === null ? 'rgba(104,92,168,0.35)' : 'rgba(79,214,194,0.75)';
+    context.lineWidth = 1.3;
+    context.stroke();
+    text('SCAN', scan.x + 14, scan.y + 18, 9, scanHere === null && scanNear === null ? C.dim : C.teal, 'left', 800);
+    const scanName = scanNear !== null ? scanNear.name : scanHere !== null ? scanHere.name : nearestUncharted !== undefined ? nearestUncharted.name : 'all worlds charted';
+    text(scanName, scan.x + 14, scan.y + 39, 15, scanHere === null && scanNear === null ? C.muted : C.cream, 'left', 700);
+    const scanLine = scanNear !== null ? `SCANNING ${Math.round(scanNear.scan * 100)}%` : scanHere !== null ? 'In range · press E' : 'Fly closer to scan';
+    text(scanLine, scan.x + 14, scan.y + 58, 8.6, scanHere === null && scanNear === null ? C.dim : C.teal, 'left', 600);
+    roundKey(scan.x + scan.w - 42, scan.y + 10, 'E');
+
+    const dockHere = dockTarget(state);
+    rounded(context, dock.x, dock.y, dock.w, dock.h, 7);
+    context.fillStyle = dockHere === null ? 'rgba(30,26,52,0.9)' : 'rgba(58,42,20,0.92)';
+    context.fill();
+    context.strokeStyle = dockHere === null ? 'rgba(104,92,168,0.35)' : 'rgba(255,200,87,0.75)';
+    context.lineWidth = 1.3;
+    context.stroke();
+    text('DOCK', dock.x + 14, dock.y + 18, 9, dockHere === null ? C.dim : C.gold, 'left', 800);
+    text(dockHere !== null ? dockHere.name : 'No dock in range', dock.x + 14, dock.y + 39, 15, dockHere === null ? C.muted : C.cream, 'left', 700);
+    text(dockHere !== null ? (dockHere.station ? 'Refuel + repair' : 'Take the crew aboard') : 'Meridian · crew worlds', dock.x + 14, dock.y + 58, 8.6, dockHere === null ? C.dim : C.gold, 'left', 600);
+    roundKey(dock.x + dock.w - 58, dock.y + 10, 'SPACE');
   }
 
-  function drawPanel(title, lines, prompt) {
-    const height = PANEL.top + lines.length * PANEL.line + PANEL.bottom;
-    const x = (FIELD.width - PANEL.width) / 2;
-    const y = (FIELD.height - height) / 2;
-    context.fillStyle = PALETTE.panel;
-    context.fillRect(x, y, PANEL.width, height);
-    context.textBaseline = 'alphabetic';
-    text(title, FIELD.width / 2, y + 78, 48, PALETTE.text, 'center');
-    for (let index = 0; index < lines.length; index += 1) {
-      text(lines[index], FIELD.width / 2, y + PANEL.top + index * PANEL.line, 22, PALETTE.muted, 'center');
-    }
-    text(prompt, FIELD.width / 2, y + height - 40, 24, PALETTE.coin, 'center');
+  function roundKey(x, y, label) {
+    const width = label.length > 2 ? 44 : 22;
+    rounded(context, x, y, width, 17, 4);
+    context.fillStyle = 'rgba(246,231,210,0.9)';
+    context.fill();
+    text(label, x + width / 2, y + 9, 8.4, '#161230', 'center', 800);
   }
 
-  const TITLE_LINES = ['Dodge the red blocks. Catch the gold coins.', 'Move with ← → or A D.  Pause with P.', ''];
-  const PAUSED_LINES = ['The blocks will wait for you.'];
-  const OVER_LINES = ['', ''];
+  function drawFooter() {
+    context.fillStyle = 'rgba(12, 10, 32, 0.98)';
+    context.fillRect(0, SCREEN.height - LAYOUT.footerH, SCREEN.width, LAYOUT.footerH);
+    context.strokeStyle = 'rgba(104,92,168,0.28)';
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(0, SCREEN.height - LAYOUT.footerH + 0.5);
+    context.lineTo(SCREEN.width, SCREEN.height - LAYOUT.footerH + 0.5);
+    context.stroke();
+    text('WASD thrust · SHIFT boost · E scan · SPACE dock · Click autopilot', SCREEN.width / 2, SCREEN.height - 13, 11.2, '#b9aecd', 'center', 500);
+    text('R restart', SCREEN.width - 16, SCREEN.height - 13, 9, C.dim, 'right', 500);
+  }
 
-  /** Paint one frame: the field, then the HUD or a panel for the screen the game is on. */
-  function draw(state, screen, best) {
+  function drawToast(state, time) {
+    if (state.toast === null || state.time > state.toast.until) return;
+    const age = state.time - state.toast.born;
+    const width = Math.min(620, Math.max(260, context.measureText(state.toast.text).width + 170));
+    context.font = font(11.5, 700);
+    const x = SCREEN.width / 2 - width / 2;
+    const y = 124 + (age < 0.2 ? (0.2 - age) * 30 : 0);
+    context.save();
+    context.globalAlpha = Math.min(1, (state.toast.until - state.time) / 0.5);
+    rounded(context, x, y, width, 28, 6);
+    context.fillStyle = 'rgba(24, 18, 48, 0.96)';
+    context.fill();
+    context.strokeStyle = 'rgba(255, 122, 60, 0.55)';
+    context.lineWidth = 1;
+    context.stroke();
+    context.fillStyle = C.ember;
+    context.beginPath();
+    context.arc(x + 15, y + 14, 3.4, 0, Math.PI * 2);
+    context.fill();
+    text(state.toast.text, x + 27, y + 14.5, 11.5, C.cream, 'left', 600);
+    context.restore();
+  }
+
+  // ---------------------------------------------------------------- end screen
+
+  function drawEnd(state, time) {
+    context.fillStyle = 'rgba(6, 4, 18, 0.84)';
+    context.fillRect(0, 0, SCREEN.width, SCREEN.height);
+    const panel = { x: 244, y: 88, w: 792, h: 624 };
+    context.save();
+    context.shadowColor = 'rgba(0,0,0,0.6)';
+    context.shadowBlur = 30;
+    rounded(context, panel.x, panel.y, panel.w, panel.h, 10);
+    context.fillStyle = 'rgba(16, 13, 38, 0.98)';
+    context.fill();
+    context.restore();
+    rounded(context, panel.x, panel.y, panel.w, panel.h, 10);
+    context.strokeStyle = state.result === 'escaped' ? 'rgba(79,214,194,0.6)' : 'rgba(255,91,74,0.55)';
+    context.lineWidth = 1.5;
+    context.stroke();
+
+    const win = state.result === 'escaped';
+    text(win ? 'NOVA ESCAPED' : 'LOST TO THE NOVA', SCREEN.width / 2, panel.y + 58, 38, win ? C.teal : C.red, 'center', 800);
+    text(state.reason, SCREEN.width / 2, panel.y + 88, 11.5, C.muted, 'center', 500);
+
+    text('FINAL SCORE', SCREEN.width / 2, panel.y + 124, 9, C.dim, 'center', 700);
+    text(String(scoreValue(state)), SCREEN.width / 2, panel.y + 158, 44, C.gold, 'center', 800, 'middle', true);
+
+    const stats = [
+      ['WORLDS CHARTED', `${state.charted}/12`, C.teal],
+      ['CREWS RESCUED', `${state.crews}/3`, C.cyan],
+      ['RELICS RECOVERED', `${state.relics}/5`, C.gold],
+      ['CREDITS EARNED', String(state.credits), C.cream],
+      ['BEST STREAK', String(state.bestStreak), C.emberHot],
+      ['DATA LOGGED', String(state.data), C.teal],
+    ];
+    const gridY = panel.y + 198;
+    stats.forEach(([label, value, color], index) => {
+      const col = index % 3;
+      const row = Math.floor(index / 3);
+      const x = panel.x + 70 + col * 228;
+      const y = gridY + row * 52;
+      text(label, x, y, 8.6, C.dim, 'left', 700);
+      text(value, x, y + 20, 21, color, 'left', 800);
+    });
+
+    context.strokeStyle = 'rgba(104,92,168,0.35)';
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(panel.x + 40, panel.y + 310);
+    context.lineTo(panel.x + panel.w - 40, panel.y + 310);
+    context.stroke();
+    text('SECTOR RECAP — THE TWELVE WORLDS', panel.x + 44, panel.y + 330, 9.4, C.muted, 'left', 700);
+    text(win ? 'ALL SURVEY DATA ABOARD' : 'SURVEY DATA LOST OR INCOMPLETE', panel.x + panel.w - 44, panel.y + 330, 8, C.dim, 'right', 600);
+
+    state.worlds.forEach((world, index) => {
+      const col = index % 2;
+      const row = Math.floor(index / 2);
+      const x = panel.x + 46 + col * 376;
+      const y = panel.y + 352 + row * 27;
+      context.fillStyle = C[ { lava: 'ember', gas: 'emberHot', ocean: 'cyan', ringed: 'gold', desert: 'emberHot', ice: 'cyan', station: 'teal', barren: 'muted', crystal: 'teal', iron: 'ember', }[world.type] ] ?? C.muted;
+      context.beginPath();
+      context.arc(x + 4, y, 4, 0, Math.PI * 2);
+      context.fill();
+      text(world.name, x + 16, y, 11.2, world.charted ? C.cream : C.muted, 'left', world.charted ? 700 : 500);
+      text(TYPE_LABEL[world.type], x + 120, y, 8.8, C.dim, 'left', 600);
+      text(world.charted ? 'CHARTED' : 'UNCHARTED', x + 340, y, 8.4, world.charted ? C.teal : C.dim, 'right', 700);
+    });
+
+    text('Press R to fly again', SCREEN.width / 2, panel.y + panel.h - 22, 11.5, C.muted, 'center', 600);
+  }
+
+  function scoreValue(state) {
+    return Math.round(
+      state.charted * 40 +
+        state.data * 15 +
+        state.crews * 90 +
+        state.relics * 120 +
+        state.credits * 0.5 +
+        state.bestStreak * 10,
+    );
+  }
+
+  // ---------------------------------------------------------------- frame
+
+  function draw(state, screen, time = 0) {
     context.setTransform(1, 0, 0, 1, 0, 0);
-    context.fillStyle = PALETTE.backdrop;
+    context.fillStyle = '#05040f';
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
-    drawField(state);
-    if (screen === SCREEN_TITLE) {
-      TITLE_LINES[2] = bestLabel(best);
-      drawPanel('Block Dodger', TITLE_LINES, 'Press Space or click to start');
-      return;
+
+    drawBackground(time);
+    drawShortcut(state, time);
+    drawFlare(state, time);
+    drawStar(state, time);
+    drawGate(state, time);
+    for (const world of state.worlds) drawWorld(world, time, state);
+    for (const rock of state.asteroids) drawAsteroid(rock);
+    drawTrail(state, time);
+    drawShip(state, time);
+    drawCard(state, time);
+
+    drawBanner(state);
+    drawHud(state, time);
+    drawContracts(state, time);
+    drawLog(state);
+    drawMinimap(state, time);
+    drawButtons(state, time);
+    drawToast(state, time);
+    drawFooter();
+
+    if (screen === 'end') drawEnd(state, time);
+  }
+
+  function toWorld(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const px = ((clientX - rect.left) / rect.width) * canvas.width;
+    const py = ((clientY - rect.top) / rect.height) * canvas.height;
+    return { x: (px - view.x) / view.scale, y: (py - view.y) / view.scale };
+  }
+
+  /** Which interactive thing is at a logical point, if any. */
+  function hitTest(x, y, state) {
+    const box = LAYOUT.contracts;
+    for (let index = 0; index < state.contracts.length; index += 1) {
+      const ry = box.y + 36 + index * 72;
+      if (x >= box.x + 8 && x <= box.x + box.w - 8 && y >= ry && y <= ry + 68) return { type: 'contract', index };
     }
-    drawHud(state);
-    if (screen === SCREEN_PAUSED) drawPanel('Paused', PAUSED_LINES, 'Press P to resume');
-    else if (screen === SCREEN_OVER) {
-      OVER_LINES[0] = finalLabel(state.score);
-      OVER_LINES[1] = bestLabel(best);
-      drawPanel('Game over', OVER_LINES, 'Press Space or click to play again');
-    }
+    const scan = LAYOUT.scan;
+    if (x >= scan.x && x <= scan.x + scan.w && y >= scan.y && y <= scan.y + scan.h) return { type: 'scan' };
+    const dock = LAYOUT.dock;
+    if (x >= dock.x && x <= dock.x + dock.w && y >= dock.y && y <= dock.y + dock.h) return { type: 'dock' };
+    return null;
   }
 
   resize();
   window.addEventListener('resize', resize);
-  return { draw };
+  return { draw, resize, toWorld, hitTest };
 }

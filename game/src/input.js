@@ -1,53 +1,97 @@
-// Keyboard and pointer input. Held keys give a steering direction; one-shot presses (start or
-// restart, pause) are queued as bit flags and taken once by the loop, so a press between two
-// frames is never lost and never counted twice.
+// Keyboard and mouse, in the game's own logical coordinates. The module reads events; main.js
+// asks it each frame for held keys, presses that happened since the last frame, and clicks.
+export function createInput(canvas, toWorld) {
+  const held = new Set();
+  const pressed = new Set();
+  const clicks = [];
+  const pointer = { x: 0, y: 0, down: false, inside: false };
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-
-const LEFT = new Set(['ArrowLeft', 'KeyA']);
-const RIGHT = new Set(['ArrowRight', 'KeyD']);
-const CONFIRM = new Set(['Space', 'Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
-
-export function createInput(target) {
-  let left = false;
-  let right = false;
-  let actions = 0;
+  const THRUST_KEYS = new Set(['KeyW', 'ArrowUp']);
+  const BACK_KEYS = new Set(['KeyS', 'ArrowDown']);
+  const LEFT_KEYS = new Set(['KeyA', 'ArrowLeft']);
+  const RIGHT_KEYS = new Set(['KeyD', 'ArrowRight']);
 
   window.addEventListener('keydown', (event) => {
-    if (LEFT.has(event.code)) left = true;
-    else if (RIGHT.has(event.code)) right = true;
-    else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else return;
-    event.preventDefault();
-  });
-  window.addEventListener('keyup', (event) => {
-    if (LEFT.has(event.code)) left = false;
-    else if (RIGHT.has(event.code)) right = false;
-  });
-  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
-  window.addEventListener('blur', () => {
-    left = false;
-    right = false;
-  });
-  target.addEventListener('pointerdown', () => {
-    actions |= ACTION_CONFIRM;
+    if (event.repeat) {
+      if (['Space', 'KeyE', 'KeyW', 'ArrowUp', 'KeyS', 'ArrowDown', 'KeyA', 'ArrowLeft', 'KeyD', 'ArrowRight'].includes(event.code)) {
+        event.preventDefault();
+      }
+      return;
+    }
+    held.add(event.code);
+    pressed.add(event.code);
+    if (['Space', 'KeyE', 'KeyW', 'ArrowUp', 'KeyS', 'ArrowDown', 'KeyA', 'ArrowLeft', 'KeyD', 'ArrowRight'].includes(event.code)) {
+      event.preventDefault();
+    }
   });
 
+  window.addEventListener('keyup', (event) => {
+    held.delete(event.code);
+  });
+
+  window.addEventListener('blur', () => {
+    held.clear();
+    pointer.down = false;
+  });
+
+  function move(event) {
+    const point = toWorld(event.clientX, event.clientY);
+    pointer.x = point.x;
+    pointer.y = point.y;
+    pointer.inside = true;
+  }
+
+  window.addEventListener('mousemove', move);
+
+  canvas.addEventListener('mousedown', (event) => {
+    if (event.button !== 0) return;
+    move(event);
+    pointer.down = true;
+    clicks.push({ x: pointer.x, y: pointer.y });
+  });
+
+  window.addEventListener('mouseup', (event) => {
+    if (event.button === 0) pointer.down = false;
+  });
+
+  canvas.addEventListener('mouseleave', () => {
+    pointer.inside = false;
+    pointer.down = false;
+  });
+
+  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+
   return {
-    /** -1 for left, 1 for right, 0 for neither or both. */
-    direction() {
-      return (right ? 1 : 0) - (left ? 1 : 0);
+    /** One frame's control snapshot for the ship. */
+    control() {
+      let turn = 0;
+      if ([...LEFT_KEYS].some((key) => held.has(key))) turn -= 1;
+      if ([...RIGHT_KEYS].some((key) => held.has(key))) turn += 1;
+      const forward = [...THRUST_KEYS].some((key) => held.has(key));
+      const back = [...BACK_KEYS].some((key) => held.has(key));
+      const boost = held.has('ShiftLeft') || held.has('ShiftRight');
+      return {
+        turn,
+        forward,
+        back,
+        boost,
+        mouse: { down: pointer.down && pointer.inside, x: pointer.x, y: pointer.y },
+      };
     },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
+    /** Whether a key was pressed since the last frame. */
+    pressed(code) {
+      return pressed.has(code);
     },
+    /** The clicks made since the last frame, then forget them. */
+    takeClicks() {
+      const out = clicks.slice();
+      clicks.length = 0;
+      return out;
+    },
+    /** Call once at the end of a frame. */
+    endFrame() {
+      pressed.clear();
+    },
+    pointer,
   };
 }
