@@ -3,10 +3,9 @@
 // screenshots/ are converted from those PNGs by tools/to-jpg.py.
 import { mkdirSync } from 'node:fs';
 
-// playwright-core is a development dependency of the workspace, not of the game. Point
-// PLAYWRIGHT_CORE at its index.mjs if it lives somewhere else.
-const playwright = process.env.PLAYWRIGHT_CORE ?? new URL('../../node_modules/playwright-core/index.mjs', import.meta.url).href;
-const { chromium } = await import(playwright);
+// playwright-core is a development dependency of the workspace, not of the game:
+// it lives in the workspace's node_modules, two levels up from tools/.
+import { chromium } from '../../node_modules/playwright-core/index.mjs';
 
 const outDir = '/tmp/emberfall-shots';
 mkdirSync(outDir, { recursive: true });
