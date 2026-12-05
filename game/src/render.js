@@ -223,7 +223,13 @@ export function createRenderer(canvas) {
     const pressure = starPressure(state);
     const flare = state.flare;
     const warning = flare.flashUntil > state.time;
-    const pulse = 1 + 0.035 * Math.sin(time * (2.1 + pressure * 3)) + (warning ? 0.09 * Math.abs(Math.sin(time * 10)) : 0);
+    // The star breathes on top of the reddening, so the timer is readable without
+    // colour: a slow, shallow swell above two minutes and a fast, deep beat under
+    // one, quickening again under thirty seconds.
+    const left = state.timeLeft;
+    const rate = left > 120 ? 0.8 : left > 60 ? 1.8 : left > 30 ? 3.6 : 5.4;
+    const depth = left > 120 ? 0.06 : left > 60 ? 0.10 : left > 30 ? 0.15 : 0.19;
+    const pulse = 1 + depth * Math.sin(time * rate) + (warning ? 0.09 * Math.abs(Math.sin(time * 10)) : 0);
     const radius = MAP.starR * (opts.scale ?? 1) * pulse;
     const x = MAP.starX;
     const y = MAP.starY;
@@ -291,7 +297,10 @@ export function createRenderer(canvas) {
     if (opts.label !== false) {
       labelPlate(x - 74, y + radius + 10, 148, 20, 5);
       text('EMBER-9 · DYING STAR', x, y + radius + 21, 9, hot ? C.red : C.emberHot, 'center', 700);
+      // The caption's plate, in map pixels, so planet labels can step aside for it.
+      return { x: x - 74, y: y + radius + 10, w: 148, h: 20 };
     }
+    return null;
   }
 
   function drawFlare(state, time) {
@@ -708,26 +717,113 @@ export function createRenderer(canvas) {
       text('!', bx, by + 0.5, 8, '#06303a', 'center', 800);
     }
 
-    // Name and status on a dark plate, so they read over stars and rings.
-    const status = world.charted
-      ? `CHARTED · ${TYPE_LABEL[world.type]}`
-      : world.scan > 0 && world.scan < 1
-        ? 'Survey in progress'
-        : 'Unscanned world';
-    context.font = font(12.5, 700);
-    const nameWidth = context.measureText(world.name).width;
-    context.font = font(8.6, 600);
-    const statusWidth = context.measureText(status).width;
-    const plateWidth = Math.max(nameWidth, statusWidth) + 16;
-    const plateY = world.y + world.radius + 7;
-    labelPlate(world.x - plateWidth / 2, plateY, plateWidth, 30, 5);
-    text(world.name, world.x, plateY + 10.5, 12.5, C.cream, 'center', 700);
-    text(status, world.x, plateY + 22, 8.6, world.charted ? C.teal : C.muted, 'center', 600);
+    // The label is placed after every body is drawn, so it can step aside for the
+    // ship or an earlier label instead of being covered by them (drawPlanetLabels).
+    return {
+      world,
+      status: world.charted
+        ? `CHARTED · ${TYPE_LABEL[world.type]}`
+        : world.scan > 0 && world.scan < 1
+          ? 'Survey in progress'
+          : 'Unscanned world',
+    };
+  }
 
-    if (world.scan > 0 && world.scan < 1) {
-      const percent = Math.round(world.scan * 100);
-      labelPlate(world.x - 44, plateY + 33, 88, 16, 4, 'rgba(6,20,24,0.85)', 'rgba(79,214,194,0.5)');
-      text(`SCANNING ${percent}%`, world.x, plateY + 41, 8.2, C.teal, 'center', 700);
+  // ---------------------------------------------------------------- labels
+
+  const PLATE_H = 30;
+  const SCAN_H = 22;
+
+  function labelSize(label) {
+    context.font = font(12.5, 700);
+    const nameWidth = context.measureText(label.world.name).width;
+    context.font = font(8.6, 600);
+    const statusWidth = context.measureText(label.status).width;
+    return {
+      width: Math.max(nameWidth, statusWidth) + 16,
+      height: PLATE_H + (label.world.scan > 0 && label.world.scan < 1 ? SCAN_H : 0),
+    };
+  }
+
+  function overlapsRect(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function overlapsCircle(rect, circle) {
+    const cx = Math.max(rect.x, Math.min(circle.x, rect.x + rect.w));
+    const cy = Math.max(rect.y, Math.min(circle.y, rect.y + rect.h));
+    return Math.hypot(cx - circle.x, cy - circle.y) < circle.r;
+  }
+
+  /** The nearest open quadrant for a name: below the world first, then above, right
+   *  and left, clamped inside the chart. A plate never covers the ship, a planet, a
+   *  panel or a label already placed; when every quadrant is crowded the least-bad
+   *  one is used. `world` is the planet in screen pixels. */
+  function placeLabel(label, size, world, planets, placed, avoid, ship, bounds) {
+    const { width: w, height: h } = size;
+    const gap = 8;
+    const candidates = [
+      { x: world.x - w / 2, y: world.y + world.r + gap },
+      { x: world.x - w / 2, y: world.y - world.r - gap - h },
+      { x: world.x + world.r + gap + 3, y: world.y - h / 2 },
+      { x: world.x - world.r - gap - 3 - w, y: world.y - h / 2 },
+    ];
+    let fallback = null;
+    for (const candidate of candidates) {
+      const rect = {
+        x: Math.max(bounds.left + 6, Math.min(bounds.right - 6 - w, candidate.x)),
+        y: Math.max(bounds.top, Math.min(bounds.bottom - h, candidate.y)),
+        w,
+        h,
+      };
+      const clash =
+        placed.some((other) => overlapsRect(rect, other)) ||
+        avoid.some((other) => overlapsRect(rect, other)) ||
+        overlapsCircle(rect, ship) ||
+        planets.some((planet) => overlapsCircle(rect, planet));
+      if (!clash) return rect;
+      if (fallback === null) fallback = rect;
+    }
+    return fallback;
+  }
+
+  function drawPlanetLabels(labels, state, opts = {}) {
+    const zoom = opts.zoom ?? 1;
+    const cx = opts.cx ?? SCREEN.width / 2;
+    const cy = opts.cy ?? SCREEN.height / 2;
+    const toScreen = (point, radius = 0) => ({
+      x: cx + (point.x - cx) * zoom,
+      y: cy + (point.y - cy) * zoom,
+      r: radius * zoom,
+    });
+    const bounds = opts.labelBounds ?? {
+      left: MAP.left,
+      right: MAP.right,
+      top: MAP.top,
+      bottom: MAP.bottom,
+    };
+    const avoid = opts.labelAvoid ?? [];
+    const ship = toScreen(state.ship, 17 * (opts.shipScale ?? 1.18));
+    const placed = [];
+    for (const label of labels) {
+      if (label === undefined) continue;
+      const size = labelSize(label);
+      const world = toScreen(label.world, label.world.radius);
+      const planets = labels
+        .filter((other) => other !== undefined && other.world !== label.world)
+        .map((other) => toScreen(other.world, other.world.radius * 0.94));
+      const plate = placeLabel(label, size, world, planets, placed, avoid, ship, bounds);
+      placed.push(plate);
+      (window.__debugRects ??= []).push({ name: label.world.name, ...plate });
+      labelPlate(plate.x, plate.y, plate.w, PLATE_H, 5);
+      const center = plate.x + plate.w / 2;
+      text(label.world.name, center, plate.y + 10.5, 12.5, C.cream, 'center', 700);
+      text(label.status, center, plate.y + 22, 8.6, label.world.charted ? C.teal : C.muted, 'center', 600);
+      if (size.height > PLATE_H) {
+        const percent = Math.round(label.world.scan * 100);
+        labelPlate(center - 44, plate.y + 33, 88, 16, 4, 'rgba(6,20,24,0.85)', 'rgba(79,214,194,0.5)');
+        text(`SCANNING ${percent}%`, center, plate.y + 41, 8.2, C.teal, 'center', 700);
+      }
     }
   }
 
@@ -1303,16 +1399,77 @@ export function createRenderer(canvas) {
     const planetScale = opts.planetScale ?? 1;
     drawShortcut(state, time);
     drawFlare(state, time);
-    drawStar(state, time, { scale: opts.starScale ?? 1, label: opts.starLabel !== false });
+    const starLabel = drawStar(state, time, { scale: opts.starScale ?? 1, label: opts.starLabel !== false });
     drawGate(state, time, { label: opts.gateLabel !== false });
+    const labels = [];
     for (const world of state.worlds) {
-      drawWorld(planetScale === 1 ? world : { ...world, radius: world.radius * planetScale }, time, state);
+      labels.push(drawWorld(planetScale === 1 ? world : { ...world, radius: world.radius * planetScale }, time, state));
     }
     for (const rock of state.asteroids) drawAsteroid(rock);
     drawTrail(state, time, opts.trailIntensity ?? 1);
     drawShip(state, time, opts.shipScale ?? 1.18);
     drawCard(state, time);
     context.restore();
+
+    // Labels go in screen space, after the camera: their place is chosen against the
+    // ship, the planets, the panels and the other labels, all in the same pixels.
+    // The star's own caption counts as a panel here, so a planet label never sits on it.
+    const avoid = [...(opts.labelAvoid ?? [])];
+    if (starLabel !== null) {
+      const zoom = opts.zoom ?? 1;
+      const cx = opts.cx ?? SCREEN.width / 2;
+      const cy = opts.cy ?? SCREEN.height / 2;
+      avoid.push({
+        x: cx + (starLabel.x - cx) * zoom,
+        y: cy + (starLabel.y - cy) * zoom,
+        w: starLabel.w * zoom,
+        h: starLabel.h * zoom,
+      });
+    }
+    window.__debugLabels = labels.map((l) => l && l.world.name);
+    drawPlanetLabels(labels, state, { ...opts, labelAvoid: avoid });
+    window.__debugDrawn = labels.length;
+    window.__debugAlpha = context.globalAlpha;
+  }
+
+  // ---------------------------------------------------------------- nova vignette
+
+  /** A dark ember vignette that creeps in from the screen edges as the clock falls
+   *  under a minute, deeper under thirty seconds: a second warning beside the pulse
+   *  and the red timer, so the tension does not rest on colour alone. */
+  function drawNovaVignette(state) {
+    const left = state.timeLeft;
+    if (left >= 60) return;
+    const urgency =
+      left <= 30
+        ? 0.5 + 0.45 * (1 - left / 30)
+        : 0.28 + 0.22 * (1 - (left - 30) / 30);
+    const gradient = context.createRadialGradient(
+      SCREEN.width / 2,
+      SCREEN.height / 2,
+      SCREEN.height * 0.28,
+      SCREEN.width / 2,
+      SCREEN.height / 2,
+      SCREEN.height * 0.82,
+    );
+    gradient.addColorStop(0, 'rgba(0,0,0,0)');
+    gradient.addColorStop(0.6, `rgba(46, 8, 6, ${0.12 * urgency})`);
+    gradient.addColorStop(1, `rgba(40, 6, 4, ${0.62 * urgency})`);
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, SCREEN.width, SCREEN.height);
+
+    const ember = context.createRadialGradient(
+      SCREEN.width / 2,
+      SCREEN.height / 2,
+      SCREEN.height * 0.42,
+      SCREEN.width / 2,
+      SCREEN.height / 2,
+      SCREEN.height * 0.8,
+    );
+    ember.addColorStop(0, 'rgba(255, 70, 30, 0)');
+    ember.addColorStop(1, `rgba(255, 64, 30, ${0.16 * urgency})`);
+    context.fillStyle = ember;
+    context.fillRect(0, 0, SCREEN.width, SCREEN.height);
   }
 
   // ---------------------------------------------------------------- cover
@@ -1377,7 +1534,13 @@ export function createRenderer(canvas) {
       gateLabel: false,
       shipScale: 2,
       trailIntensity: 2.2,
+      labelBounds: { left: 6, right: SCREEN.width - 6, top: 100, bottom: SCREEN.height - 30 },
+      labelAvoid: [
+        { x: 12, y: 106, w: 370, h: 31 },
+        { x: 12, y: 680, w: 348, h: 86 },
+      ],
     });
+    drawNovaVignette(state);
     drawBanner(state);
     drawHud(state, time, true);
     drawCoverContracts(state);
@@ -1401,6 +1564,7 @@ export function createRenderer(canvas) {
     }
 
     drawMap(state, time);
+    drawNovaVignette(state);
 
     drawBanner(state);
     drawHud(state, time);

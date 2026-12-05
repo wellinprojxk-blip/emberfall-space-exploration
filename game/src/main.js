@@ -1,6 +1,7 @@
 // Boot and the one loop. Input is read every frame, the mission advances in fixed 1/60 s
 // steps, and the renderer paints the chart. ?shot=cover|play|scan|end stages a screenshot
 // scene, paints it twice and sets window.__shotReady for the capture tool.
+import { novaCrossed, novaTick } from './audio.js';
 import { createGame, resetGame, tryDock, tryScan, takeContract, updateGame } from './game.js';
 import { createInput } from './input.js';
 import { createRenderer } from './render.js';
@@ -89,9 +90,18 @@ function runGame() {
     if (state.screen === 'play') {
       const control = input.control();
       if (!inChartArea(input.pointer)) control.mouse.down = false;
+      const clockBefore = state.timeLeft;
       while (accumulator >= STEP && state.screen === 'play') {
         updateGame(state, STEP, control);
         accumulator -= STEP;
+      }
+      // The nova's audio cue is read off the clock the update just moved, so the
+      // 60 s and 30 s crossings and the ticks under 10 s land once, not per frame.
+      if (state.timeLeft < clockBefore) {
+        novaCrossed(clockBefore, state.timeLeft);
+        const from = Math.ceil(clockBefore);
+        const to = Math.ceil(state.timeLeft);
+        for (let second = from; second > to; second -= 1) novaTick(second - 1);
       }
       if (state.screen === 'end') {
         announce(state.result === 'escaped' ? 'Nova escaped.' : `Mission lost. ${state.reason}`);
