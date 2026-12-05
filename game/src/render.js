@@ -83,6 +83,13 @@ function rounded(context, x, y, w, h, r) {
   context.closePath();
 }
 
+function clipText(context, value, maxWidth) {
+  let out = String(value);
+  if (context.measureText(out).width <= maxWidth) return out;
+  while (out.length > 1 && context.measureText(`${out}…`).width > maxWidth) out = out.slice(0, -1);
+  return `${out.trimEnd()}…`;
+}
+
 function wrap(context, text, maxWidth) {
   const words = String(text).split(' ');
   const lines = [];
@@ -212,12 +219,12 @@ export function createRenderer(canvas) {
     return 1 - state.timeLeft / NOVA_SECONDS;
   }
 
-  function drawStar(state, time) {
+  function drawStar(state, time, opts = {}) {
     const pressure = starPressure(state);
     const flare = state.flare;
     const warning = flare.flashUntil > state.time;
     const pulse = 1 + 0.035 * Math.sin(time * (2.1 + pressure * 3)) + (warning ? 0.09 * Math.abs(Math.sin(time * 10)) : 0);
-    const radius = MAP.starR * pulse;
+    const radius = MAP.starR * (opts.scale ?? 1) * pulse;
     const x = MAP.starX;
     const y = MAP.starY;
 
@@ -256,14 +263,22 @@ export function createRenderer(canvas) {
     context.arc(x, y, radius, 0, Math.PI * 2);
     context.fill();
 
-    // Granulation and darkening spots.
+    // Granulation and darkening spots, soft-edged so they read as a surface at any star size.
+    const spotColor = hot ? '150, 32, 22' : '170, 60, 26';
     for (let i = 0; i < 14; i += 1) {
       const angle = hash(i, 21) * Math.PI * 2 + time * 0.04;
       const distance = hash(i, 22) * radius * 0.72;
       const spot = radius * (0.06 + hash(i, 23) * 0.11);
-      context.fillStyle = `rgba(${hot ? '150, 32, 22' : '190, 74, 30'}, ${0.16 + hash(i, 24) * 0.16})`;
+      const sx = x + Math.cos(angle) * distance;
+      const sy = y + Math.sin(angle) * distance;
+      const alpha = 0.14 + hash(i, 24) * 0.14;
+      const grain = context.createRadialGradient(sx, sy, 0, sx, sy, spot);
+      grain.addColorStop(0, `rgba(${spotColor}, ${alpha})`);
+      grain.addColorStop(0.55, `rgba(${spotColor}, ${alpha * 0.5})`);
+      grain.addColorStop(1, `rgba(${spotColor}, 0)`);
+      context.fillStyle = grain;
       context.beginPath();
-      context.arc(x + Math.cos(angle) * distance, y + Math.sin(angle) * distance, spot, 0, Math.PI * 2);
+      context.arc(sx, sy, spot, 0, Math.PI * 2);
       context.fill();
     }
 
@@ -273,8 +288,10 @@ export function createRenderer(canvas) {
     context.arc(x, y, radius + 2, 0, Math.PI * 2);
     context.stroke();
 
-    labelPlate(x - 74, y + radius + 10, 148, 20, 5);
-    text('EMBER-9 · DYING STAR', x, y + radius + 21, 9, hot ? C.red : C.emberHot, 'center', 700);
+    if (opts.label !== false) {
+      labelPlate(x - 74, y + radius + 10, 148, 20, 5);
+      text('EMBER-9 · DYING STAR', x, y + radius + 21, 9, hot ? C.red : C.emberHot, 'center', 700);
+    }
   }
 
   function drawFlare(state, time) {
@@ -311,7 +328,7 @@ export function createRenderer(canvas) {
 
   // ---------------------------------------------------------------- the gate
 
-  function drawGate(state, time) {
+  function drawGate(state, time, opts = {}) {
     const open = state.charted >= GATE_REQUIRED;
     const x = GATE.x;
     const y = GATE.y;
@@ -353,6 +370,7 @@ export function createRenderer(canvas) {
     }
     context.globalAlpha = 1;
 
+    if (opts.label === false) return;
     labelPlate(x - 74, y + GATE.r + 10, 148, 31, 5);
     text('JUMP GATE', x, y + GATE.r + 21, 10.5, open ? C.teal : '#c3bad9', 'center', 800);
     text(open ? 'OPEN — FLY IN' : `LOCKED · ${state.charted}/${GATE_REQUIRED} CHARTED`, x, y + GATE.r + 33, 8, open ? C.teal : C.muted, 'center', 600);
@@ -693,7 +711,9 @@ export function createRenderer(canvas) {
     // Name and status on a dark plate, so they read over stars and rings.
     const status = world.charted
       ? `CHARTED · ${TYPE_LABEL[world.type]}`
-      : 'Unscanned world';
+      : world.scan > 0 && world.scan < 1
+        ? 'Survey in progress'
+        : 'Unscanned world';
     context.font = font(12.5, 700);
     const nameWidth = context.measureText(world.name).width;
     context.font = font(8.6, 600);
@@ -754,7 +774,7 @@ export function createRenderer(canvas) {
 
   // ---------------------------------------------------------------- ship and rocks
 
-  function drawTrail(state, time) {
+  function drawTrail(state, time, intensity = 1) {
     const ship = state.ship;
     if (!ship.thrusting || state.trail.length < 2) return;
     context.save();
@@ -763,8 +783,8 @@ export function createRenderer(canvas) {
       const a = state.trail[i - 1];
       const b = state.trail[i];
       const fade = 1 - i / state.trail.length;
-      context.strokeStyle = `rgba(${ship.boosting ? '120, 220, 255' : '255, 150, 70'}, ${fade * 0.4})`;
-      context.lineWidth = fade * (ship.boosting ? 6 : 4);
+      context.strokeStyle = `rgba(${ship.boosting ? '120, 220, 255' : '255, 150, 70'}, ${fade * 0.4 * intensity})`;
+      context.lineWidth = fade * (ship.boosting ? 6 : 4) * Math.min(intensity, 1.4);
       context.beginPath();
       context.moveTo(a.x, a.y);
       context.lineTo(b.x, b.y);
@@ -773,12 +793,12 @@ export function createRenderer(canvas) {
     context.restore();
   }
 
-  function drawShip(state, time) {
+  function drawShip(state, time, scale = 1.18) {
     const ship = state.ship;
     context.save();
     context.translate(ship.x, ship.y);
     context.rotate(ship.angle);
-    context.scale(1.18, 1.18);
+    context.scale(scale, scale);
 
     if (ship.thrusting) {
       const flicker = 0.75 + 0.25 * Math.sin(time * 40);
@@ -893,7 +913,7 @@ export function createRenderer(canvas) {
     text('SECTOR EMBER-9 · DEEP REACH', 1258, 33, 8.5, C.dim, 'right', 600);
   }
 
-  function drawHud(state, time) {
+  function drawHud(state, time, compact = false) {
     context.fillStyle = 'rgba(16, 13, 40, 0.97)';
     context.fillRect(0, LAYOUT.hudTop, SCREEN.width, LAYOUT.hudH);
     context.strokeStyle = 'rgba(104,92,168,0.28)';
@@ -944,15 +964,17 @@ export function createRenderer(canvas) {
       text('TIME TO NOVA', 1236, 57, 8, C.dim, 'right', 700);
     }
 
-    text(
-      'Chart 12 worlds · rescue 3 crews · recover 5 relics · reach the Jump Gate before the nova.',
-      SCREEN.width / 2,
-      LAYOUT.objectiveY,
-      11.5,
-      C.muted,
-      'center',
-      500,
-    );
+    if (!compact) {
+      text(
+        'Chart 12 worlds · rescue 3 crews · recover 5 relics · reach the Jump Gate before the nova.',
+        SCREEN.width / 2,
+        LAYOUT.objectiveY,
+        11.5,
+        C.muted,
+        'center',
+        500,
+      );
+    }
   }
 
   // ---------------------------------------------------------------- panels
@@ -1264,6 +1286,105 @@ export function createRenderer(canvas) {
     );
   }
 
+  // ---------------------------------------------------------------- the map
+
+  /** The chart itself. The cover passes a camera and size multipliers so the star, worlds
+   *  and ship fill the frame; every other screen draws it as-is. */
+  function drawMap(state, time, opts = {}) {
+    const zoom = opts.zoom ?? 1;
+    context.save();
+    if (zoom !== 1) {
+      const cx = opts.cx ?? SCREEN.width / 2;
+      const cy = opts.cy ?? SCREEN.height / 2;
+      context.translate(cx, cy);
+      context.scale(zoom, zoom);
+      context.translate(-cx, -cy);
+    }
+    const planetScale = opts.planetScale ?? 1;
+    drawShortcut(state, time);
+    drawFlare(state, time);
+    drawStar(state, time, { scale: opts.starScale ?? 1, label: opts.starLabel !== false });
+    drawGate(state, time, { label: opts.gateLabel !== false });
+    for (const world of state.worlds) {
+      drawWorld(planetScale === 1 ? world : { ...world, radius: world.radius * planetScale }, time, state);
+    }
+    for (const rock of state.asteroids) drawAsteroid(rock);
+    drawTrail(state, time, opts.trailIntensity ?? 1);
+    drawShip(state, time, opts.shipScale ?? 1.18);
+    drawCard(state, time);
+    context.restore();
+  }
+
+  // ---------------------------------------------------------------- cover
+
+  /** The cover is the game in action: the chart at camera scale, one slim contracts strip and
+   *  a three-line log in a corner, so the world owns the frame instead of the interface. */
+  function drawCoverContracts(state) {
+    const chips = [];
+    context.font = font(8.6, 700);
+    for (const contract of state.contracts) {
+      if (!contract.taken) continue;
+      const name = contract.name.toUpperCase();
+      const value = `${Math.min(contract.target, contractProgress(state, contract))}/${contract.target}`;
+      chips.push({ name, value, done: contract.done, width: context.measureText(name).width + 6 + context.measureText(value).width });
+    }
+    const content = chips.reduce((sum, chip) => sum + chip.width + 22, 0);
+    const box = { x: 14, y: 108, w: 88 + content + 4, h: 27 };
+    rounded(context, box.x, box.y, box.w, box.h, 6);
+    context.fillStyle = 'rgba(11,9,28,0.86)';
+    context.fill();
+    context.strokeStyle = C.edge;
+    context.lineWidth = 1;
+    context.stroke();
+    text('CONTRACTS', box.x + 12, box.y + 14.5, 7.6, C.gold, 'left', 800);
+    let x = box.x + 88;
+    for (const chip of chips) {
+      text(chip.name, x, box.y + 14.5, 8.6, C.cream, 'left', 700);
+      x += context.measureText(chip.name).width + 6;
+      text(chip.value, x, box.y + 14.5, 8.6, chip.done ? C.teal : C.gold, 'left', 700);
+      x += context.measureText(chip.value).width + 22;
+    }
+  }
+
+  function drawCoverLog(state) {
+    const box = { x: 14, y: 682, w: 344, h: 82 };
+    rounded(context, box.x, box.y, box.w, box.h, 7);
+    context.fillStyle = 'rgba(11,9,28,0.86)';
+    context.fill();
+    context.strokeStyle = C.edge;
+    context.lineWidth = 1;
+    context.stroke();
+    text('MISSION LOG', box.x + 12, box.y + 15, 7.6, C.teal, 'left', 800);
+    let y = box.y + 36;
+    for (const entry of state.log.slice(0, 3)) {
+      context.fillStyle = TONE_COLOR[entry.tone] ?? C.muted;
+      context.fillRect(box.x + 12, y - 4, 2, 9);
+      text(clockText(entry.t), box.x + 20, y, 7.8, C.dim, 'left', 600, 'middle', true);
+      context.font = font(9.2);
+      text(clipText(context, entry.text, box.w - 62), box.x + 52, y, 9.2, C.cream, 'left', 500);
+      y += 17;
+    }
+  }
+
+  function drawCover(state, time) {
+    drawMap(state, time, {
+      zoom: 1.15,
+      cx: 632,
+      cy: 445,
+      planetScale: 1.24,
+      starScale: 1.32,
+      starLabel: false,
+      gateLabel: false,
+      shipScale: 2,
+      trailIntensity: 2.2,
+    });
+    drawBanner(state);
+    drawHud(state, time, true);
+    drawCoverContracts(state);
+    drawCoverLog(state);
+    drawFooter();
+  }
+
   // ---------------------------------------------------------------- frame
 
   function draw(state, screen, time = 0) {
@@ -1273,15 +1394,13 @@ export function createRenderer(canvas) {
     context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
 
     drawBackground(time);
-    drawShortcut(state, time);
-    drawFlare(state, time);
-    drawStar(state, time);
-    drawGate(state, time);
-    for (const world of state.worlds) drawWorld(world, time, state);
-    for (const rock of state.asteroids) drawAsteroid(rock);
-    drawTrail(state, time);
-    drawShip(state, time);
-    drawCard(state, time);
+
+    if (screen === 'cover') {
+      drawCover(state, time);
+      return;
+    }
+
+    drawMap(state, time);
 
     drawBanner(state);
     drawHud(state, time);

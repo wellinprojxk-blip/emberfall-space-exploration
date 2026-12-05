@@ -14,7 +14,7 @@ function chart(state, id, at) {
   chartWorld(state, world(state, id));
 }
 
-function setShip(state, x, y, angle, thrusting, boosting) {
+function setShip(state, x, y, angle, thrusting, boosting, trailLength = 18) {
   state.ship.x = x;
   state.ship.y = y;
   state.ship.angle = angle;
@@ -23,7 +23,7 @@ function setShip(state, x, y, angle, thrusting, boosting) {
   state.ship.vx = Math.cos(angle) * (boosting ? 210 : 120);
   state.ship.vy = Math.sin(angle) * (boosting ? 210 : 120);
   state.trail = [];
-  for (let i = 0; i < 18; i += 1) {
+  for (let i = 0; i < trailLength; i += 1) {
     state.trail.push({
       x: x - Math.cos(angle) * (12 + i * 5),
       y: y - Math.sin(angle) * (12 + i * 5),
@@ -36,52 +36,44 @@ function setLog(state, entries) {
   state.log = entries.map(([t, text, tone]) => ({ t, text, tone }));
 }
 
-/** A full play screen: six worlds charted, a rescue, two relics, mid-flight beside the star. */
+/** The cover: a mission in motion. Five worlds charted, a survey ring live on Vesper, the ship
+ *  boosting past the rocks beside it. The renderer draws this screen with a camera, no boards. */
 function coverScene() {
   const state = createGame(11);
-  chart(state, 'ember', 8);
-  chart(state, 'thalassa', 16);
-  chart(state, 'zephyr', 31);
-  chart(state, 'glacier', 44);
-  chart(state, 'vesper', 58);
-  chart(state, 'meridian', 70);
+  takeContract(state, 0);
+  takeContract(state, 1);
+  chart(state, 'ember', 12);
+  chart(state, 'thalassa', 24);
+  chart(state, 'zephyr', 39);
+  chart(state, 'glacier', 52);
+  chart(state, 'meridian', 66);
 
-  // The reef team is already aboard and their tip has been logged.
+  // The reef team is already aboard; Vesper is halfway through its survey sweep.
   world(state, 'thalassa').crewRescued = true;
   state.crews = 1;
-  world(state, 'halcyon').revealed = true;
-  state.time = 93;
-  state.timeLeft = 147;
-  state.fuel = 74;
-  state.hull = 88;
-  state.credits = 355;
-  state.data = 8;
-  state.charted = 6;
-  state.relics = 2;
-  state.bestStreak = 6;
+  state.time = 74;
+  state.timeLeft = 166;
+  state.fuel = 63;
+  state.hull = 85;
+  state.credits = 275;
+  state.data = 7;
+  state.charted = 5;
+  state.relics = 1;
+  state.bestStreak = 5;
   state.card = null;
-  state.scanning = null;
-  state.flare.next = 1;
-  setShip(state, 768, 472, 0.36, true, false);
-
-  takeContract(state, 0);
-  takeContract(state, 2);
-  state.contracts[0].taken = true;
-  state.contracts[2].taken = true;
-  state.toast = { text: 'SOLAR FLARE IN 5s — get behind a world!', born: 91, until: 95 };
+  state.scanning = { id: 'vesper', progress: 0.62 };
+  world(state, 'vesper').scan = 0.62;
+  world(state, 'vesper').revealed = true;
+  setShip(state, 826, 496, -0.38, true, true, 30);
+  state.flare.next = 2;
+  state.toast = null;
 
   setLog(state, [
-    [91, 'Solar flare in 5 seconds — shelter behind a world.', 'hazard'],
-    [86, 'Charted Meridian — the last station still has dock lights burning.', 'scan'],
-    [78, 'Refuelled +38 — cloud tops pumped aboard. Fuel is life.', 'fuel'],
-    [71, 'Relic recovered — Vesper Lens. +60c, +1 data.', 'relic'],
-    [64, 'Crew rescued — Thalassa reef team is aboard. +75c', 'crew'],
-    [58, 'Relic signal — Halcyon holds the Halcyon Bloom.', 'relic'],
-    [44, 'Charted Glacier — meltwater tanks topped off. +38 fuel.', 'fuel'],
-    [32, 'Asteroid impact — hull -12. The field is thick here.', 'hazard'],
-    [16, 'Charted Thalassa — a turquoise sea and one dry reef.', 'scan'],
+    [71, 'Scanning Vesper — survey ring at 62%.', 'scan'],
+    [64, 'Crew aboard — Thalassa reef team, +75c.', 'crew'],
+    [52, 'Charted Glacier — meltwater, +38 fuel.', 'fuel'],
   ]);
-  return { state, screen: 'play' };
+  return { state, screen: 'cover' };
 }
 
 /** Boosting past an asteroid field with the survey ring halfway round Vesper. */
