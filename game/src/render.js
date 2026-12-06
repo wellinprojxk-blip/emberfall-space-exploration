@@ -130,6 +130,37 @@ const NEBULAE = [
   { x: 420, y: 660, r: 250, color: 'rgba(40, 58, 130, 0.16)' },
 ];
 
+/**
+ * Cover-only background density: two distant planets with dashed survey rings, a loose
+ * rock belt and two faint wisps. They are decoration, not worlds — never scanned, never
+ * on the minimap, never labelled (a dashed empty ring and a small dim disc read as
+ * background), and their bounds join the label guard so no world name can land on one.
+ */
+const COVER_DECOR = {
+  planets: [
+    { x: 556, y: 172, r: 14, color: '#4d7484', accent: '#a9d3dd' },
+    { x: 792, y: 398, r: 16, color: '#6c5a92', accent: '#c9b6e8' },
+  ],
+  wisps: [
+    { x: 852, y: 352, rx: 170, ry: 64, rot: -0.42, rgb: '79,214,194', alpha: 0.09 },
+    { x: 300, y: 420, rx: 140, ry: 70, rot: 0.35, rgb: '150,86,190', alpha: 0.12 },
+  ],
+  belt: (() => {
+    const rocks = [];
+    for (let i = 0; i < 17; i += 1) {
+      const t = i / 16;
+      rocks.push({
+        x: 246 + t * 116 + (hash(i, 61) - 0.5) * 30,
+        y: 344 + Math.sin(t * 2.4) * 40 + (hash(i, 62) - 0.5) * 62,
+        r: 2.6 + hash(i, 63) * 5.4,
+        angle: hash(i, 64) * 6.28,
+        sides: 5 + Math.floor(hash(i, 65) * 4),
+      });
+    }
+    return rocks;
+  })(),
+};
+
 export function createRenderer(canvas) {
   const context = canvas.getContext('2d');
   const view = { scale: 1, x: 0, y: 0 };
@@ -228,7 +259,8 @@ export function createRenderer(canvas) {
     // one, quickening again under thirty seconds.
     const left = state.timeLeft;
     const rate = left > 120 ? 0.8 : left > 60 ? 1.8 : left > 30 ? 3.6 : 5.4;
-    const depth = left > 120 ? 0.06 : left > 60 ? 0.10 : left > 30 ? 0.15 : 0.19;
+    // Deeper than v2: the swell is the warning you can read across the room.
+    const depth = (left > 120 ? 0.09 : left > 60 ? 0.13 : left > 30 ? 0.18 : 0.23) * (opts.pulseBoost ?? 1);
     const pulse = 1 + depth * Math.sin(time * rate) + (warning ? 0.09 * Math.abs(Math.sin(time * 10)) : 0);
     const radius = MAP.starR * (opts.scale ?? 1) * pulse;
     const x = MAP.starX;
@@ -265,8 +297,19 @@ export function createRenderer(canvas) {
     core.addColorStop(0.68, hot ? '#ff6a3a' : '#ff9a4c');
     core.addColorStop(1, hot ? '#a01f1c' : '#b8391f');
     context.fillStyle = core;
+    // The limb is never a perfect circle: the same swell that grows the disc ripples
+    // its edge, so the pulse reads as a shape, not merely a size.
+    const wobble = depth * 0.55;
     context.beginPath();
-    context.arc(x, y, radius, 0, Math.PI * 2);
+    for (let i = 0; i <= 72; i += 1) {
+      const angle = (i / 72) * Math.PI * 2;
+      const edge = radius * (1 + wobble * (Math.sin(angle * 3 + time * 1.1) * 0.6 + Math.sin(angle * 5 - time * 0.7) * 0.4));
+      const px = x + Math.cos(angle) * edge;
+      const py = y + Math.sin(angle) * edge;
+      if (i === 0) context.moveTo(px, py);
+      else context.lineTo(px, py);
+    }
+    context.closePath();
     context.fill();
 
     // Granulation and darkening spots, soft-edged so they read as a surface at any star size.
@@ -291,16 +334,17 @@ export function createRenderer(canvas) {
     context.strokeStyle = hot ? 'rgba(255, 90, 60, 0.8)' : 'rgba(255, 150, 80, 0.55)';
     context.lineWidth = 1.5;
     context.beginPath();
-    context.arc(x, y, radius + 2, 0, Math.PI * 2);
+    context.arc(x, y, radius + 3, 0, Math.PI * 2);
     context.stroke();
 
     if (opts.label !== false) {
       labelPlate(x - 74, y + radius + 10, 148, 20, 5);
       text('EMBER-9 · DYING STAR', x, y + radius + 21, 9, hot ? C.red : C.emberHot, 'center', 700);
-      // The caption's plate, in map pixels, so planet labels can step aside for it.
-      return { x: x - 74, y: y + radius + 10, w: 148, h: 20 };
+      // The caption's plate and the drawn radius, in map pixels: planet labels step
+      // aside for both so a name never sits on the star's face.
+      return { caption: { x: x - 74, y: y + radius + 10, w: 148, h: 20 }, r: radius };
     }
-    return null;
+    return { caption: null, r: radius };
   }
 
   function drawFlare(state, time) {
@@ -731,16 +775,16 @@ export function createRenderer(canvas) {
 
   // ---------------------------------------------------------------- labels
 
-  const PLATE_H = 30;
-  const SCAN_H = 22;
+  const PLATE_H = 34;
+  const SCAN_H = 23;
 
   function labelSize(label) {
-    context.font = font(12.5, 700);
+    context.font = font(13.6, 700);
     const nameWidth = context.measureText(label.world.name).width;
-    context.font = font(8.6, 600);
+    context.font = font(9.4, 600);
     const statusWidth = context.measureText(label.status).width;
     return {
-      width: Math.max(nameWidth, statusWidth) + 16,
+      width: Math.max(nameWidth, statusWidth) + 20,
       height: PLATE_H + (label.world.scan > 0 && label.world.scan < 1 ? SCAN_H : 0),
     };
   }
@@ -812,39 +856,46 @@ export function createRenderer(canvas) {
       const planets = labels
         .filter((other) => other !== undefined && other.world !== label.world)
         .map((other) => toScreen(other.world, other.world.radius * 0.94));
+      // The dying star is a body too: no name plate may sit on its face.
+      if (opts.star !== undefined) planets.push(opts.star);
       const plate = placeLabel(label, size, world, planets, placed, avoid, ship, bounds);
       placed.push(plate);
       (window.__debugRects ??= []).push({ name: label.world.name, ...plate });
       labelPlate(plate.x, plate.y, plate.w, PLATE_H, 5);
       const center = plate.x + plate.w / 2;
-      text(label.world.name, center, plate.y + 10.5, 12.5, C.cream, 'center', 700);
-      text(label.status, center, plate.y + 22, 8.6, label.world.charted ? C.teal : C.muted, 'center', 600);
+      text(label.world.name, center, plate.y + 11.5, 13.6, C.cream, 'center', 700);
+      text(label.status, center, plate.y + 24, 9.4, label.world.charted ? C.teal : C.muted, 'center', 600);
       if (size.height > PLATE_H) {
         const percent = Math.round(label.world.scan * 100);
-        labelPlate(center - 44, plate.y + 33, 88, 16, 4, 'rgba(6,20,24,0.85)', 'rgba(79,214,194,0.5)');
-        text(`SCANNING ${percent}%`, center, plate.y + 41, 8.2, C.teal, 'center', 700);
+        labelPlate(center - 48, plate.y + PLATE_H + 1, 96, 18, 4, 'rgba(6,20,24,0.92)', 'rgba(79,214,194,0.5)');
+        text(`SCANNING ${percent}%`, center, plate.y + PLATE_H + 10, 9, C.teal, 'center', 700);
       }
     }
   }
 
   function drawCard(state, time) {
-    if (state.card === null) return;
-    if (state.time > state.card.until) return;
+    if (state.card === null) return null;
+    if (state.time > state.card.until) return null;
     const world = state.worlds.find((w) => w.id === state.card.id);
-    if (world === undefined) return;
+    if (world === undefined) return null;
     const width = 252;
     const x = MAP.left + 18;
-    const y = MAP.top + 14;
+    // Below the toast strip: the charted banner and the card never stack.
+    const y = MAP.top + 44;
 
-    context.font = font(10.4);
+    context.font = font(11.2);
     const flavor = wrap(context, world.flavor, width - 24);
-    const height = 58 + flavor.length * 14;
+    // Header + name + rule + flavour lines + its own footer row, with air between
+    // them so the footer can never touch the last flavour line.
+    const height = 66 + flavor.length * 15 + 13;
 
     context.save();
     context.shadowColor = 'rgba(0,0,0,0.55)';
     context.shadowBlur = 18;
     rounded(context, x, y, width, height, 7);
-    context.fillStyle = 'rgba(13, 22, 32, 0.96)';
+    // Solid, not translucent: a rock, a ring or a label behind the card can never
+    // show through its text:
+    context.fillStyle = '#0d1722';
     context.fill();
     context.restore();
     rounded(context, x, y, width, height, 7);
@@ -853,19 +904,19 @@ export function createRenderer(canvas) {
     context.stroke();
 
     context.fillStyle = C.teal;
-    context.fillRect(x, y + 8, 3, 16);
-    text('WORLD CHARTED', x + 12, y + 15, 8.6, C.teal, 'left', 800);
-    text(world.name, x + 12, y + 33, 16, C.cream, 'left', 700);
-    text(TYPE_LABEL[world.type], x + width - 12, y + 33, 9, C.gold, 'right', 700);
+    context.fillRect(x, y + 8, 3, 17);
+    text('WORLD CHARTED', x + 12, y + 16, 9.4, C.teal, 'left', 800);
+    text(world.name, x + 12, y + 36, 17, C.cream, 'left', 700);
+    text(TYPE_LABEL[world.type], x + width - 12, y + 36, 9.4, C.gold, 'right', 700);
     context.strokeStyle = 'rgba(79,214,194,0.25)';
     context.lineWidth = 1;
     context.beginPath();
-    context.moveTo(x + 12, y + 43);
-    context.lineTo(x + width - 12, y + 43);
+    context.moveTo(x + 12, y + 46);
+    context.lineTo(x + width - 12, y + 46);
     context.stroke();
-    flavor.forEach((line, index) => text(line, x + 12, y + 55 + index * 14, 10.4, C.cream, 'left', 400));
-    const footY = y + height - 10;
-    text('+1 DATA · MISSION LOG UPDATED', x + 12, footY, 8.2, C.muted, 'left', 600);
+    flavor.forEach((line, index) => text(line, x + 12, y + 60 + index * 15, 11.2, C.cream, 'left', 400));
+    text('+1 DATA · MISSION LOG UPDATED', x + 12, y + height - 10, 9, C.muted, 'left', 700);
+    return { x, y, w: width, h: height };
   }
 
   // ---------------------------------------------------------------- ship and rocks
@@ -953,8 +1004,9 @@ export function createRenderer(canvas) {
     }
   }
 
-  function drawAsteroid(rock) {
+  function drawAsteroid(rock, alpha = 1) {
     context.save();
+    context.globalAlpha = alpha;
     context.translate(rock.x, rock.y);
     context.rotate(rock.angle);
     context.beginPath();
@@ -975,6 +1027,66 @@ export function createRenderer(canvas) {
     context.arc(-rock.r * 0.25, -rock.r * 0.3, rock.r * 0.32, 0, Math.PI * 2);
     context.fill();
     context.restore();
+  }
+
+  // ---------------------------------------------------------------- cover density
+
+  function drawWisp(wisp) {
+    context.save();
+    context.translate(wisp.x, wisp.y);
+    context.rotate(wisp.rot);
+    context.scale(1, wisp.ry / wisp.rx);
+    const gradient = context.createRadialGradient(0, 0, 0, 0, 0, wisp.rx);
+    gradient.addColorStop(0, `rgba(${wisp.rgb},${wisp.alpha})`);
+    gradient.addColorStop(0.45, `rgba(${wisp.rgb},${wisp.alpha * 0.5})`);
+    gradient.addColorStop(1, `rgba(${wisp.rgb},0)`);
+    context.fillStyle = gradient;
+    context.beginPath();
+    context.arc(0, 0, wisp.rx, 0, Math.PI * 2);
+    context.fill();
+    context.restore();
+  }
+
+  function drawDistantPlanet(planet) {
+    const { x, y, r } = planet;
+    // Dashed survey ring, the same language the unfiled worlds use: a body on the chart
+    // but not one of the twelve.
+    context.save();
+    context.strokeStyle = 'rgba(159,149,189,0.34)';
+    context.lineWidth = 1;
+    context.setLineDash([3, 5]);
+    context.beginPath();
+    context.arc(x, y, r + 7, 0, Math.PI * 2);
+    context.stroke();
+    context.setLineDash([]);
+    context.restore();
+
+    const surface = context.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+    surface.addColorStop(0, planet.accent);
+    surface.addColorStop(0.55, planet.color);
+    surface.addColorStop(1, '#151129');
+    context.fillStyle = surface;
+    context.beginPath();
+    context.arc(x, y, r, 0, Math.PI * 2);
+    context.fill();
+    const shade = context.createLinearGradient(x - r, y - r, x + r, y + r);
+    shade.addColorStop(0, 'rgba(255,255,255,0.05)');
+    shade.addColorStop(0.55, 'rgba(0,0,0,0)');
+    shade.addColorStop(1, 'rgba(4,3,14,0.6)');
+    context.save();
+    context.beginPath();
+    context.arc(x, y, r, 0, Math.PI * 2);
+    context.clip();
+    context.fillStyle = shade;
+    context.fillRect(x - r, y - r, r * 2, r * 2);
+    context.restore();
+  }
+
+  /** Draw the cover's decorative bodies under the star and the twelve worlds. */
+  function drawCoverDecor() {
+    for (const wisp of COVER_DECOR.wisps) drawWisp(wisp);
+    for (const planet of COVER_DECOR.planets) drawDistantPlanet(planet);
+    for (const rock of COVER_DECOR.belt) drawAsteroid(rock, 0.62);
   }
 
   // ---------------------------------------------------------------- HUD
@@ -1004,9 +1116,9 @@ export function createRenderer(canvas) {
     context.stroke();
 
     text('EMBERFALL', 18, 23, 24, C.emberHot, 'left', 800);
-    text('Chart the Dying Reach Before the Star Goes Nova', 168, 24, 11.5, C.muted, 'left', 500);
-    text('SURVEY SHIP KESTREL', 1258, 18, 10, C.teal, 'right', 700);
-    text('SECTOR EMBER-9 · DEEP REACH', 1258, 33, 8.5, C.dim, 'right', 600);
+    text('Chart the Dying Reach Before the Star Goes Nova', 168, 24, 12, C.muted, 'left', 500);
+    text('SURVEY SHIP KESTREL', 1258, 18, 10.5, C.teal, 'right', 700);
+    text('SECTOR EMBER-9 · DEEP REACH', 1258, 33, 9, C.dim, 'right', 600);
   }
 
   function drawHud(state, time, compact = false) {
@@ -1020,12 +1132,12 @@ export function createRenderer(canvas) {
 
     const lowFuel = state.fuel <= 25;
     const lowHull = state.hull <= 30;
-    text('FUEL', 18, 62, 9, lowFuel ? C.red : C.muted, 'left', 700);
-    text(String(Math.ceil(state.fuel)), 158, 61, 13, lowFuel ? C.red : C.green, 'right', 800);
+    text('FUEL', 18, 62, 9.6, lowFuel ? C.red : C.muted, 'left', 700);
+    text(String(Math.ceil(state.fuel)), 158, 61, 14, lowFuel ? C.red : C.green, 'right', 800);
     bar(18, 70, 140, 9, state.fuel, lowFuel ? '#ff5b4a' : '#4fd6c2', lowFuel ? '#a01f1c' : '#1f7a6e');
 
-    text('HULL', 180, 62, 9, lowHull ? C.red : C.muted, 'left', 700);
-    text(String(Math.ceil(state.hull)), 320, 61, 13, lowHull ? C.red : C.emberHot, 'right', 800);
+    text('HULL', 180, 62, 9.6, lowHull ? C.red : C.muted, 'left', 700);
+    text(String(Math.ceil(state.hull)), 320, 61, 14, lowHull ? C.red : C.emberHot, 'right', 800);
     bar(180, 70, 140, 9, state.hull, lowHull ? '#ff5b4a' : '#ff8a4c', lowHull ? '#a01f1c' : '#a83a1c');
 
     const stats = [
@@ -1036,8 +1148,8 @@ export function createRenderer(canvas) {
       { x: 664, label: 'CHARTED', value: `${state.charted}/12`, color: C.teal },
     ];
     for (const stat of stats) {
-      text(stat.label, stat.x, 62, 8.6, C.dim, 'left', 700);
-      text(stat.value, stat.x, 80, 17, stat.color, 'left', 800);
+      text(stat.label, stat.x, 62, 9.2, C.dim, 'left', 700);
+      text(stat.value, stat.x, 80, 18, stat.color, 'left', 800);
     }
 
     context.strokeStyle = 'rgba(104,92,168,0.3)';
@@ -1045,19 +1157,20 @@ export function createRenderer(canvas) {
     context.moveTo(790, 54);
     context.lineTo(790, 96);
     context.stroke();
-    text('MISSION CLOCK', 808, 59, 8.4, C.dim, 'left', 700);
-    text('NOVA', 808, 80, 10, C.red, 'left', 800);
+    text('MISSION CLOCK', 808, 59, 9, C.dim, 'left', 700);
+    text('NOVA', 808, 80, 11, C.red, 'left', 800);
     const urgent = state.timeLeft <= 60;
     const pulse = urgent ? 1 + 0.04 * Math.sin(time * 9) : 1;
     context.save();
     context.translate(1236, 80);
     context.scale(pulse, pulse);
-    text(clockText(state.timeLeft), 0, 0, 34, urgent ? C.red : C.cream, 'right', 800, 'middle', true);
+    // The clock is the one number on the screen that must never be missed.
+    text(clockText(state.timeLeft), 0, 0, 41, urgent ? C.red : C.cream, 'right', 800, 'middle', true);
     context.restore();
     if (urgent) {
-      text('STAR CRITICAL', 1236, 57, 8, C.ember, 'right', 700);
+      text('STAR CRITICAL', 1236, 56, 9, C.ember, 'right', 700);
     } else {
-      text('TIME TO NOVA', 1236, 57, 8, C.dim, 'right', 700);
+      text('TIME TO NOVA', 1236, 56, 9, C.dim, 'right', 700);
     }
 
     if (!compact) {
@@ -1065,7 +1178,7 @@ export function createRenderer(canvas) {
         'Chart 12 worlds · rescue 3 crews · recover 5 relics · reach the Jump Gate before the nova.',
         SCREEN.width / 2,
         LAYOUT.objectiveY,
-        11.5,
+        12,
         C.muted,
         'center',
         500,
@@ -1093,14 +1206,14 @@ export function createRenderer(canvas) {
         context.lineWidth = 1;
         context.stroke();
       }
-      text(contract.name, box.x + 16, y + 16, 12.5, done ? C.teal : C.cream, 'left', 700);
-      text(`+${contract.reward}c`, box.x + box.w - 16, y + 16, 11, C.gold, 'right', 700);
-      text(contract.line, box.x + 16, y + 31, 9.4, C.muted, 'left', 500);
+      text(contract.name, box.x + 16, y + 16, 13, done ? C.teal : C.cream, 'left', 700);
+      text(`+${contract.reward}c`, box.x + box.w - 16, y + 16, 11.4, C.gold, 'right', 700);
+      text(contract.line, box.x + 16, y + 31, 10, C.muted, 'left', 500);
       if (done) {
-        text('COMPLETE', box.x + box.w - 16, y + 31, 8.4, C.teal, 'right', 800);
+        text('COMPLETE', box.x + box.w - 16, y + 31, 8.8, C.teal, 'right', 800);
       } else if (active) {
         const progress = Math.min(contract.target, contractProgress(state, contract));
-        text(`IN PROGRESS ${progress}/${contract.target}`, box.x + 16, y + 50, 9, C.gold, 'left', 700);
+        text(`IN PROGRESS ${progress}/${contract.target}`, box.x + 16, y + 50, 9.4, C.gold, 'left', 700);
         const barW = box.w - 40;
         rounded(context, box.x + 16, y + 57, barW, 4, 2);
         context.fillStyle = 'rgba(255,255,255,0.09)';
@@ -1109,10 +1222,10 @@ export function createRenderer(canvas) {
         context.fillStyle = C.gold;
         context.fill();
       } else {
-        text('click to take', box.x + 16, y + 50, 8.6, C.dim, 'left', 500);
+        text('click to take', box.x + 16, y + 50, 9, C.dim, 'left', 500);
       }
     });
-    text('Fuel is life. Ice and gas worlds refuel when charted.', box.x + 10, box.y + box.h - 14, 8.4, C.dim, 'left', 500);
+    text('Fuel is life. Ice and gas worlds refuel when charted.', box.x + 10, box.y + box.h - 14, 8.8, C.dim, 'left', 500);
   }
 
   function drawLog(state) {
@@ -1122,16 +1235,16 @@ export function createRenderer(canvas) {
     text('WHAT WAS FOUND', box.x + box.w - 10, box.y + 17, 7.6, C.dim, 'right', 600);
     let y = box.y + 38;
     const bottom = box.y + box.h - 10;
-    context.font = font(10.2);
+    context.font = font(11);
     for (const entry of state.log) {
       const lines = wrap(context, entry.text, box.w - 46);
-      const height = 20 + lines.length * 12.5;
+      const height = 21 + lines.length * 13.4;
       if (y + height > bottom) break;
       context.fillStyle = TONE_COLOR[entry.tone] ?? C.muted;
       context.fillRect(box.x + 10, y + 2, 2.4, 11);
-      text(clockText(entry.t), box.x + 18, y + 7, 8.4, C.dim, 'left', 600, 'middle', true);
+      text(clockText(entry.t), box.x + 18, y + 7, 9, C.dim, 'left', 600, 'middle', true);
       lines.forEach((line, i) => {
-        text(line, box.x + 18, y + 21 + i * 12.5, 10.2, i === 0 ? C.cream : C.muted, 'left', i === 0 ? 500 : 400);
+        text(line, box.x + 18, y + 22 + i * 13.4, 11, i === 0 ? C.cream : C.muted, 'left', i === 0 ? 500 : 400);
       });
       y += height + 5;
     }
@@ -1220,7 +1333,7 @@ export function createRenderer(canvas) {
       context.stroke();
     }
 
-    text('ORANGE = STAR · TEAL = CHARTED · GOLD = RELIC', box.x + box.w / 2, box.y + box.h - 8, 6.8, C.dim, 'center', 600);
+    text('ORANGE STAR · TEAL CHARTED · GOLD RELIC', box.x + box.w / 2, box.y + box.h - 8, 7.4, C.dim, 'center', 600);
   }
 
   function drawButtons(state, time) {
@@ -1238,11 +1351,11 @@ export function createRenderer(canvas) {
     context.strokeStyle = scanHere === null && scanNear === null ? 'rgba(104,92,168,0.35)' : 'rgba(79,214,194,0.75)';
     context.lineWidth = 1.3;
     context.stroke();
-    text('SCAN', scan.x + 14, scan.y + 18, 9, scanHere === null && scanNear === null ? C.dim : C.teal, 'left', 800);
+    text('SCAN', scan.x + 14, scan.y + 18, 9.6, scanHere === null && scanNear === null ? C.dim : C.teal, 'left', 800);
     const scanName = scanNear !== null ? scanNear.name : scanHere !== null ? scanHere.name : nearestUncharted !== undefined ? nearestUncharted.name : 'all worlds charted';
-    text(scanName, scan.x + 14, scan.y + 39, 15, scanHere === null && scanNear === null ? C.muted : C.cream, 'left', 700);
+    text(scanName, scan.x + 14, scan.y + 39, 15.5, scanHere === null && scanNear === null ? C.muted : C.cream, 'left', 700);
     const scanLine = scanNear !== null ? `SCANNING ${Math.round(scanNear.scan * 100)}%` : scanHere !== null ? 'In range · press E' : 'Fly closer to scan';
-    text(scanLine, scan.x + 14, scan.y + 58, 8.6, scanHere === null && scanNear === null ? C.dim : C.teal, 'left', 600);
+    text(scanLine, scan.x + 14, scan.y + 58, 9.2, scanHere === null && scanNear === null ? C.dim : C.teal, 'left', 600);
     roundKey(scan.x + scan.w - 42, scan.y + 10, 'E');
 
     const dockHere = dockTarget(state);
@@ -1252,9 +1365,9 @@ export function createRenderer(canvas) {
     context.strokeStyle = dockHere === null ? 'rgba(104,92,168,0.35)' : 'rgba(255,200,87,0.75)';
     context.lineWidth = 1.3;
     context.stroke();
-    text('DOCK', dock.x + 14, dock.y + 18, 9, dockHere === null ? C.dim : C.gold, 'left', 800);
-    text(dockHere !== null ? dockHere.name : 'No dock in range', dock.x + 14, dock.y + 39, 15, dockHere === null ? C.muted : C.cream, 'left', 700);
-    text(dockHere !== null ? (dockHere.station ? 'Refuel + repair' : 'Take the crew aboard') : 'Meridian · crew worlds', dock.x + 14, dock.y + 58, 8.6, dockHere === null ? C.dim : C.gold, 'left', 600);
+    text('DOCK', dock.x + 14, dock.y + 18, 9.6, dockHere === null ? C.dim : C.gold, 'left', 800);
+    text(dockHere !== null ? dockHere.name : 'No dock in range', dock.x + 14, dock.y + 39, 15.5, dockHere === null ? C.muted : C.cream, 'left', 700);
+    text(dockHere !== null ? (dockHere.station ? 'Refuel + repair' : 'Take the crew aboard') : 'Meridian · crew worlds', dock.x + 14, dock.y + 58, 9.2, dockHere === null ? C.dim : C.gold, 'left', 600);
     roundKey(dock.x + dock.w - 58, dock.y + 10, 'SPACE');
   }
 
@@ -1275,15 +1388,15 @@ export function createRenderer(canvas) {
     context.moveTo(0, SCREEN.height - LAYOUT.footerH + 0.5);
     context.lineTo(SCREEN.width, SCREEN.height - LAYOUT.footerH + 0.5);
     context.stroke();
-    text('WASD thrust · SHIFT boost · E scan · SPACE dock · Click autopilot', SCREEN.width / 2, SCREEN.height - 13, 11.2, '#b9aecd', 'center', 500);
-    text('R restart', SCREEN.width - 16, SCREEN.height - 13, 9, C.dim, 'right', 500);
+    text('WASD thrust · SHIFT boost · E scan · SPACE dock · Click autopilot', SCREEN.width / 2, SCREEN.height - 13, 11.6, '#b9aecd', 'center', 500);
+    text('R restart', SCREEN.width - 16, SCREEN.height - 13, 9.4, C.dim, 'right', 500);
   }
 
   function drawToast(state, time) {
     if (state.toast === null || state.time > state.toast.until) return;
     const age = state.time - state.toast.born;
-    const width = Math.min(620, Math.max(260, context.measureText(state.toast.text).width + 170));
-    context.font = font(11.5, 700);
+    context.font = font(12.4, 700);
+    const width = Math.min(660, Math.max(280, context.measureText(state.toast.text).width + 170));
     const x = SCREEN.width / 2 - width / 2;
     const y = 124 + (age < 0.2 ? (0.2 - age) * 30 : 0);
     context.save();
@@ -1298,7 +1411,7 @@ export function createRenderer(canvas) {
     context.beginPath();
     context.arc(x + 15, y + 14, 3.4, 0, Math.PI * 2);
     context.fill();
-    text(state.toast.text, x + 27, y + 14.5, 11.5, C.cream, 'left', 600);
+    text(state.toast.text, x + 27, y + 14.5, 12.4, C.cream, 'left', 600);
     context.restore();
   }
 
@@ -1322,9 +1435,9 @@ export function createRenderer(canvas) {
 
     const win = state.result === 'escaped';
     text(win ? 'NOVA ESCAPED' : 'LOST TO THE NOVA', SCREEN.width / 2, panel.y + 58, 38, win ? C.teal : C.red, 'center', 800);
-    text(state.reason, SCREEN.width / 2, panel.y + 88, 11.5, C.muted, 'center', 500);
+    text(state.reason, SCREEN.width / 2, panel.y + 88, 12, C.muted, 'center', 500);
 
-    text('FINAL SCORE', SCREEN.width / 2, panel.y + 124, 9, C.dim, 'center', 700);
+    text('FINAL SCORE', SCREEN.width / 2, panel.y + 124, 9.6, C.dim, 'center', 700);
     text(String(scoreValue(state)), SCREEN.width / 2, panel.y + 158, 44, C.gold, 'center', 800, 'middle', true);
 
     const stats = [
@@ -1341,8 +1454,8 @@ export function createRenderer(canvas) {
       const row = Math.floor(index / 3);
       const x = panel.x + 70 + col * 228;
       const y = gridY + row * 52;
-      text(label, x, y, 8.6, C.dim, 'left', 700);
-      text(value, x, y + 20, 21, color, 'left', 800);
+      text(label, x, y, 9.4, C.dim, 'left', 700);
+      text(value, x, y + 20, 22, color, 'left', 800);
     });
 
     context.strokeStyle = 'rgba(104,92,168,0.35)';
@@ -1351,8 +1464,8 @@ export function createRenderer(canvas) {
     context.moveTo(panel.x + 40, panel.y + 310);
     context.lineTo(panel.x + panel.w - 40, panel.y + 310);
     context.stroke();
-    text('SECTOR RECAP — THE TWELVE WORLDS', panel.x + 44, panel.y + 330, 9.4, C.muted, 'left', 700);
-    text(win ? 'ALL SURVEY DATA ABOARD' : 'SURVEY DATA LOST OR INCOMPLETE', panel.x + panel.w - 44, panel.y + 330, 8, C.dim, 'right', 600);
+    text('SECTOR RECAP — THE TWELVE WORLDS', panel.x + 44, panel.y + 330, 10, C.muted, 'left', 700);
+    text(win ? 'ALL SURVEY DATA ABOARD' : 'SURVEY DATA LOST OR INCOMPLETE', panel.x + panel.w - 44, panel.y + 330, 8.6, C.dim, 'right', 600);
 
     state.worlds.forEach((world, index) => {
       const col = index % 2;
@@ -1363,12 +1476,12 @@ export function createRenderer(canvas) {
       context.beginPath();
       context.arc(x + 4, y, 4, 0, Math.PI * 2);
       context.fill();
-      text(world.name, x + 16, y, 11.2, world.charted ? C.cream : C.muted, 'left', world.charted ? 700 : 500);
-      text(TYPE_LABEL[world.type], x + 120, y, 8.8, C.dim, 'left', 600);
-      text(world.charted ? 'CHARTED' : 'UNCHARTED', x + 340, y, 8.4, world.charted ? C.teal : C.dim, 'right', 700);
+      text(world.name, x + 16, y, 11.8, world.charted ? C.cream : C.muted, 'left', world.charted ? 700 : 500);
+      text(TYPE_LABEL[world.type], x + 126, y, 9.2, C.dim, 'left', 600);
+      text(world.charted ? 'CHARTED' : 'UNCHARTED', x + 340, y, 8.8, world.charted ? C.teal : C.dim, 'right', 700);
     });
 
-    text('Press R to fly again', SCREEN.width / 2, panel.y + panel.h - 22, 11.5, C.muted, 'center', 600);
+    text('Press R to fly again', SCREEN.width / 2, panel.y + panel.h - 22, 12, C.muted, 'center', 600);
   }
 
   function scoreValue(state) {
@@ -1388,18 +1501,20 @@ export function createRenderer(canvas) {
    *  and ship fill the frame; every other screen draws it as-is. */
   function drawMap(state, time, opts = {}) {
     const zoom = opts.zoom ?? 1;
+    const cx = opts.cx ?? SCREEN.width / 2;
+    const cy = opts.cy ?? SCREEN.height / 2;
     context.save();
     if (zoom !== 1) {
-      const cx = opts.cx ?? SCREEN.width / 2;
-      const cy = opts.cy ?? SCREEN.height / 2;
       context.translate(cx, cy);
       context.scale(zoom, zoom);
       context.translate(-cx, -cy);
     }
     const planetScale = opts.planetScale ?? 1;
+    if (opts.decor) drawCoverDecor();
     drawShortcut(state, time);
     drawFlare(state, time);
-    const starLabel = drawStar(state, time, { scale: opts.starScale ?? 1, label: opts.starLabel !== false });
+    const star = drawStar(state, time, { scale: opts.starScale ?? 1, label: opts.starLabel !== false });
+    const starLabel = star.caption;
     drawGate(state, time, { label: opts.gateLabel !== false });
     const labels = [];
     for (const world of state.worlds) {
@@ -1408,7 +1523,7 @@ export function createRenderer(canvas) {
     for (const rock of state.asteroids) drawAsteroid(rock);
     drawTrail(state, time, opts.trailIntensity ?? 1);
     drawShip(state, time, opts.shipScale ?? 1.18);
-    drawCard(state, time);
+    const cardRect = drawCard(state, time);
     context.restore();
 
     // Labels go in screen space, after the camera: their place is chosen against the
@@ -1416,9 +1531,6 @@ export function createRenderer(canvas) {
     // The star's own caption counts as a panel here, so a planet label never sits on it.
     const avoid = [...(opts.labelAvoid ?? [])];
     if (starLabel !== null) {
-      const zoom = opts.zoom ?? 1;
-      const cx = opts.cx ?? SCREEN.width / 2;
-      const cy = opts.cy ?? SCREEN.height / 2;
       avoid.push({
         x: cx + (starLabel.x - cx) * zoom,
         y: cy + (starLabel.y - cy) * zoom,
@@ -1426,8 +1538,23 @@ export function createRenderer(canvas) {
         h: starLabel.h * zoom,
       });
     }
+    // The charted card is opaque and sits above the map: a world label must never be
+    // placed on it, so its rectangle joins the guard too.
+    if (cardRect !== null) {
+      avoid.push({
+        x: cx + (cardRect.x - cx) * zoom,
+        y: cy + (cardRect.y - cy) * zoom,
+        w: cardRect.w * zoom,
+        h: cardRect.h * zoom,
+      });
+    }
     window.__debugLabels = labels.map((l) => l && l.world.name);
-    drawPlanetLabels(labels, state, { ...opts, labelAvoid: avoid });
+    const starCircle = {
+      x: cx + (MAP.starX - cx) * zoom,
+      y: cy + (MAP.starY - cy) * zoom,
+      r: star.r * zoom,
+    };
+    drawPlanetLabels(labels, state, { ...opts, labelAvoid: avoid, star: starCircle });
     window.__debugDrawn = labels.length;
     window.__debugAlpha = context.globalAlpha;
   }
@@ -1437,13 +1564,18 @@ export function createRenderer(canvas) {
   /** A dark ember vignette that creeps in from the screen edges as the clock falls
    *  under a minute, deeper under thirty seconds: a second warning beside the pulse
    *  and the red timer, so the tension does not rest on colour alone. */
-  function drawNovaVignette(state) {
+  function drawNovaVignette(state, time = 0, floor = 0) {
     const left = state.timeLeft;
-    if (left >= 60) return;
-    const urgency =
+    if (left >= 60 && floor <= 0) return;
+    const raw =
       left <= 30
-        ? 0.5 + 0.45 * (1 - left / 30)
-        : 0.28 + 0.22 * (1 - (left - 30) / 30);
+        ? 0.58 + 0.42 * (1 - Math.max(0, left) / 30)
+        : left < 60
+          ? 0.36 + 0.26 * (1 - (left - 30) / 30)
+          : 0;
+    // It breathes with the star: the closing dark deepens and eases, so even the
+    // vignette carries the pulse rather than sitting still.
+    const urgency = Math.max(floor, raw) * (0.94 + 0.06 * Math.sin(time * 2.4));
     const gradient = context.createRadialGradient(
       SCREEN.width / 2,
       SCREEN.height / 2,
@@ -1453,8 +1585,8 @@ export function createRenderer(canvas) {
       SCREEN.height * 0.82,
     );
     gradient.addColorStop(0, 'rgba(0,0,0,0)');
-    gradient.addColorStop(0.6, `rgba(46, 8, 6, ${0.12 * urgency})`);
-    gradient.addColorStop(1, `rgba(40, 6, 4, ${0.62 * urgency})`);
+    gradient.addColorStop(0.6, `rgba(46, 8, 6, ${0.14 * urgency})`);
+    gradient.addColorStop(1, `rgba(40, 6, 4, ${0.72 * urgency})`);
     context.fillStyle = gradient;
     context.fillRect(0, 0, SCREEN.width, SCREEN.height);
 
@@ -1467,7 +1599,7 @@ export function createRenderer(canvas) {
       SCREEN.height * 0.8,
     );
     ember.addColorStop(0, 'rgba(255, 70, 30, 0)');
-    ember.addColorStop(1, `rgba(255, 64, 30, ${0.16 * urgency})`);
+    ember.addColorStop(1, `rgba(255, 64, 30, ${0.2 * urgency})`);
     context.fillStyle = ember;
     context.fillRect(0, 0, SCREEN.width, SCREEN.height);
   }
@@ -1478,7 +1610,7 @@ export function createRenderer(canvas) {
    *  a three-line log in a corner, so the world owns the frame instead of the interface. */
   function drawCoverContracts(state) {
     const chips = [];
-    context.font = font(8.6, 700);
+    context.font = font(9.2, 700);
     for (const contract of state.contracts) {
       if (!contract.taken) continue;
       const name = contract.name.toUpperCase();
@@ -1486,50 +1618,61 @@ export function createRenderer(canvas) {
       chips.push({ name, value, done: contract.done, width: context.measureText(name).width + 6 + context.measureText(value).width });
     }
     const content = chips.reduce((sum, chip) => sum + chip.width + 22, 0);
-    const box = { x: 14, y: 108, w: 88 + content + 4, h: 27 };
+    const box = { x: 14, y: 108, w: 92 + content + 4, h: 28 };
     rounded(context, box.x, box.y, box.w, box.h, 6);
     context.fillStyle = 'rgba(11,9,28,0.86)';
     context.fill();
     context.strokeStyle = C.edge;
     context.lineWidth = 1;
     context.stroke();
-    text('CONTRACTS', box.x + 12, box.y + 14.5, 7.6, C.gold, 'left', 800);
-    let x = box.x + 88;
+    text('CONTRACTS', box.x + 12, box.y + 15, 8.2, C.gold, 'left', 800);
+    let x = box.x + 92;
     for (const chip of chips) {
-      text(chip.name, x, box.y + 14.5, 8.6, C.cream, 'left', 700);
+      text(chip.name, x, box.y + 15, 9.2, C.cream, 'left', 700);
       x += context.measureText(chip.name).width + 6;
-      text(chip.value, x, box.y + 14.5, 8.6, chip.done ? C.teal : C.gold, 'left', 700);
+      text(chip.value, x, box.y + 15, 9.2, chip.done ? C.teal : C.gold, 'left', 700);
       x += context.measureText(chip.value).width + 22;
     }
   }
 
   function drawCoverLog(state) {
-    const box = { x: 14, y: 682, w: 344, h: 82 };
+    const box = { x: 14, y: 682, w: 344, h: 86 };
     rounded(context, box.x, box.y, box.w, box.h, 7);
     context.fillStyle = 'rgba(11,9,28,0.86)';
     context.fill();
     context.strokeStyle = C.edge;
     context.lineWidth = 1;
     context.stroke();
-    text('MISSION LOG', box.x + 12, box.y + 15, 7.6, C.teal, 'left', 800);
+    text('MISSION LOG', box.x + 12, box.y + 15, 8.2, C.teal, 'left', 800);
     let y = box.y + 36;
     for (const entry of state.log.slice(0, 3)) {
       context.fillStyle = TONE_COLOR[entry.tone] ?? C.muted;
       context.fillRect(box.x + 12, y - 4, 2, 9);
-      text(clockText(entry.t), box.x + 20, y, 7.8, C.dim, 'left', 600, 'middle', true);
-      context.font = font(9.2);
-      text(clipText(context, entry.text, box.w - 62), box.x + 52, y, 9.2, C.cream, 'left', 500);
-      y += 17;
+      text(clockText(entry.t), box.x + 20, y, 8.4, C.dim, 'left', 600, 'middle', true);
+      context.font = font(10.2);
+      text(clipText(context, entry.text, box.w - 62), box.x + 54, y, 10.2, C.cream, 'left', 500);
+      y += 18;
     }
   }
 
   function drawCover(state, time) {
+    const zoom = 1.15;
+    const cx = 632;
+    const cy = 445;
+    const toScreen = (x, y) => ({ x: cx + (x - cx) * zoom, y: cy + (y - cy) * zoom });
+    const decorAvoid = COVER_DECOR.planets.map((planet) => {
+      const center = toScreen(planet.x, planet.y);
+      const r = (planet.r + 10) * zoom;
+      return { x: center.x - r, y: center.y - r, w: r * 2, h: r * 2 };
+    });
     drawMap(state, time, {
-      zoom: 1.15,
-      cx: 632,
-      cy: 445,
+      zoom,
+      cx,
+      cy,
       planetScale: 1.24,
-      starScale: 1.32,
+      starScale: 1.5,
+      pulseBoost: 1.55,
+      decor: true,
       starLabel: false,
       gateLabel: false,
       shipScale: 2,
@@ -1537,10 +1680,11 @@ export function createRenderer(canvas) {
       labelBounds: { left: 6, right: SCREEN.width - 6, top: 100, bottom: SCREEN.height - 30 },
       labelAvoid: [
         { x: 12, y: 106, w: 370, h: 31 },
-        { x: 12, y: 680, w: 348, h: 86 },
+        { x: 12, y: 680, w: 348, h: 90 },
+        ...decorAvoid,
       ],
     });
-    drawNovaVignette(state);
+    drawNovaVignette(state, time, 0.24);
     drawBanner(state);
     drawHud(state, time, true);
     drawCoverContracts(state);
